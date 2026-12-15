@@ -1,18 +1,18 @@
-"""Dynamic symbol resolution across providers.
+"""Dynamic symbol resolution across active providers.
 
 The upstreams name the same instrument differently, and the differences
 are not mechanical:
 
-============  ==================  ===========  ===============
-Instrument    TradingView         Finviz       Yahoo Finance
-============  ==================  ===========  ===============
-Apple         ``NASDAQ:AAPL``     ``AAPL``     ``AAPL``
-Gold spot     ``OANDA:XAUUSD``    *(none)*     ``XAUUSD=X`` or ``GC=F``
-S&P 500       ``SP:SPX``          ``SPX``      ``^GSPC``
-EUR/USD       ``FX:EURUSD``       *(none)*     ``EURUSD=X``
-Bitcoin       ``BITSTAMP:BTCUSD`` *(none)*     ``BTC-USD``
-Brent         ``NYMEX:BZ1!``      *(none)*     ``BZ=F``
-============  ==================  ===========  ===============
+================= ======== ============== ===============
+Instrument        Finviz   Yahoo Finance  Bloomberg
+================= ======== ============== ===============
+Apple             ``AAPL`` ``AAPL``       ``AAPL:US``
+Gold spot         *(none)* *(none)*       ``XAUUSD:CUR``
+S&P 500           *(none)* ``^GSPC``      ``SPX:IND``
+EUR/USD           *(none)* ``EURUSD=X``   ``EURUSD:CUR``
+Bitcoin           *(none)* ``BTC-USD``    ``XBTUSD:CUR``
+Brent front-month *(none)* ``BZ=F``       ``BZ1:COM``
+================= ======== ============== ===============
 
 StockAnalysis addresses only US equities and ETFs (``aapl``, ``brk.b``) and has
 no search endpoint, so it is a mechanical rule plus a stated "not carried" for
@@ -24,11 +24,11 @@ returned "no data".
 
 This module resolves dynamically instead:
 
-1. **Explicit wins.** ``OANDA:XAUUSD`` is taken at face value for TradingView;
-   the bare part is then mapped for the others.
+1. **Explicit names are normalized.** An exchange prefix is stripped only when
+   an active provider uses the bare symbol; instrument identities remain distinct.
 2. **Native search.** Each provider is asked with its own symbol-search
-   endpoint. TradingView has a documented symbol search, Yahoo has
-   ``/v1/finance/search``, Finviz only accepts slugs so it gets a read-probe.
+   endpoint. Yahoo has ``/v1/finance/search``; Finviz only accepts slugs, so
+   it gets a read-probe.
    StockAnalysis has no quote search at all, so it gets a mechanical rule plus
    an explicit "not carried" for every instrument class it does not serve.
 3. **Ranked match.** Candidates are scored on exact-symbol match, asset class
@@ -56,15 +56,14 @@ from .ratelimit import RateLimited, RateLimitError, call
 from . import singleflight
 from .utils import BROWSER_UA
 
-#: The browser identity TradingView's symbol search and scanner accept. Named
-#: ``UA`` here for historical reasons; the string itself has one home in
-#: :mod:`tapebasis.utils` so every leg cannot drift to a different version.
+#: The browser identity shared by provider search paths. Named ``UA`` here for
+#: compatibility; the string has one home in :mod:`tapebasis.utils`.
 UA = BROWSER_UA
 
 #: Venues that carry the canonical, most-liquid listing for an instrument, in
 #: preference order. When several exchanges quote the same ticker, the first
-#: match here wins, so ``XAUUSD`` resolves to ``OANDA:XAUUSD`` rather than a
-#: broker's duplicate.
+#: match here wins. This only ranks active-provider search results and never
+#: triggers access through a retired provider.
 VENUE_PREFERENCE: tuple[str, ...] = (
     "NASDAQ", "NYSE", "AMEX", "ARCA", "BATS", "OTC",
     "SP", "DJ", "NASDAQ", "TVC", "NYMEX", "COMEX", "CME", "CBOT", "ICEUS",
@@ -239,152 +238,20 @@ def _pick(query: str, candidates: Iterable[Candidate], wanted_class: str = "") -
 # ── TradingView ──────────────────────────────────────────────────────────────
 
 
-async def _tradingview_search(query: str) -> list[Candidate]:
-    url = "https://symbol-search.tradingview.com/symbol_search/v3/"
-    params = {
-        "text": query,
-        "hl": "1",
-        "exchange": "",
-        "lang": "en",
-        "search_type": "",
-        "domain": "production",
-        "sort_by_country": "US",
-    }
-
-    async def _once() -> list[Candidate]:
-        # ``call`` below waits its turn; a second wait here would spend an extra
-        # pacing interval on every search.
-        client = shared_client("tradingview")
-        response = await client.get(
-            url,
-            params=params,
-            headers={"User-Agent": UA, "Origin": "https://www.tradingview.com"},
-            timeout=15.0,
-        )
-        if response.status_code == 429:
-            raise RateLimited("TRADINGVIEW", "symbol search HTTP 429")
-        response.raise_for_status()
-        payload = response.json()
-        out: list[Candidate] = []
-        for hit in payload.get("symbols") or []:
-            ticker = re.sub(r"<[^>]+>", "", hit.get("symbol") or "")
-            venue = hit.get("exchange") or ""
-            if not ticker:
-                continue
-            out.append(
-                Candidate(
-                    symbol=ticker,
-                    venue=venue,
-                    description=re.sub(r"<[^>]+>", "", hit.get("description") or ""),
-                    asset_class=(hit.get("type") or "").lower(),
-                )
-            )
-        return out
-
-    return await call("TRADINGVIEW", _once)
-
-
-async def _tradingview_quotes(tickers: list[str]) -> set[str]:
-    """Which of these tickers the scanner will actually return a row for.
-
-    TradingView's symbol *search* and its *scanner* disagree: search offers
-    ``OANDA:BTCUSD`` and ``OANDA:ETHUSD``, but the scanner has no row for either
-    (verified live). Resolution that stops at search hands the quote path a
-    ticker that cannot be quoted, and the tool reports "no data" for an
-    instrument TradingView does carry, under a different venue, ``BITSTAMP``.
-    """
-    from .providers.tradingview import native
-
-    try:
-        rows = await native.scan(tickers, columns=("name",))
-    except Exception:  # noqa: BLE001 - verification is best-effort
-        return set(tickers)
-    return {str(row.get("ticker") or "").upper() for row in rows}
+TRADINGVIEW_DISABLED = (
+    "TradingView scanner, symbol-search and data-feed access is disabled by policy; "
+    "no request was made and no alternative package replaces it"
+)
 
 
 async def resolve_tradingview(query: str, *, asset_class: str = "") -> Resolution:
-    """Resolve to an ``EXCHANGE:SYMBOL`` pair TradingView actually quotes."""
-    query = query.strip()
-    registered = registry_resolution(query, "TRADINGVIEW")
-    if registered is not None:
-        # The registry's spellings were verified against the scanner, and a
-        # registered query often names an instrument whose bare root also names
-        # a US equity (``WTI`` -> W&T Offshore, ``GOLD`` -> Gold.com). Search
-        # would return the equity as a "match", the table prevents exactly that.
-        return registered
-    explicit = ":" in query
-    bare = query.split(":", 1)[1].upper() if explicit else query.upper()
-
-    if explicit:
-        # Trust the caller's venue; the quote path surfaces a real miss as
-        # NO_DATA. Verifying here would cost a request on every explicit call.
-        resolution = Resolution(
-            query=query,
-            provider="TRADINGVIEW",
-            symbol=query.upper(),
-            venue=query.split(":", 1)[0].upper(),
-            method="explicit",
-            confidence=1.0,
-        )
-        return resolution
-
-    try:
-        candidates = await _tradingview_search(bare)
-    except Exception as exc:  # noqa: BLE001 - search failure has typed provenance
-        return _search_failure(query, "TRADINGVIEW", exc)
-
-    # Rank every plausible candidate, then confirm with the scanner. Search
-    # rankings alone are not evidence that a ticker is quotable.
-    for candidate in candidates:
-        candidate.score = score_candidate(bare, candidate, asset_class)
-    scored = sorted(
-        candidates,
-        key=lambda c: (c.score, -_venue_rank(c.venue)),
-        reverse=True,
-    )
-    shortlist = [c for c in scored if c.score >= CONFIDENCE_FLOOR][:5]
-    if not shortlist:
-        best = scored[0] if scored else None
-        return Resolution(
-            query=query,
-            provider="TRADINGVIEW",
-            note=f"no TradingView symbol matched {query!r}",
-            confidence=best.score if best else 0.0,
-            candidates=scored[:5],
-        )
-
-    tickers = [
-        f"{c.venue}:{c.symbol}".upper() if c.venue else c.symbol.upper()
-        for c in shortlist
-    ]
-    quotable = await _tradingview_quotes(tickers)
-    chosen = next(
-        (c for c, t in zip(shortlist, tickers) if t in quotable),
-        None,
-    )
-    if chosen is None:
-        return Resolution(
-            query=query,
-            provider="TRADINGVIEW",
-            note=(
-                "search matched but the scanner quotes none of: "
-                + ", ".join(tickers)
-            ),
-            confidence=shortlist[0].score,
-            candidates=shortlist,
-        )
-
-    ticker = f"{chosen.venue}:{chosen.symbol}".upper() if chosen.venue else chosen.symbol.upper()
+    """Return an explicit, unresolved disabled state for TradingView."""
     return Resolution(
         query=query,
         provider="TRADINGVIEW",
-        symbol=ticker,
-        venue=chosen.venue,
-        description=chosen.description,
-        asset_class=chosen.asset_class,
-        method="search",
-        confidence=chosen.score,
-        candidates=shortlist,
+        asset_class=asset_class or "disabled",
+        method="none",
+        note=TRADINGVIEW_DISABLED,
     )
 
 
@@ -946,15 +813,15 @@ async def resolve(
 
 
 async def resolve_all(query: str, *, asset_class: str = "") -> dict[str, Resolution]:
-    """Resolve the same query for every provider concurrently."""
+    """Resolve active providers concurrently and include the retired guard."""
+    disabled = await resolve_tradingview(query, asset_class=asset_class)
     results = await asyncio.gather(
-        resolve(query, "TRADINGVIEW", asset_class=asset_class),
         resolve(query, "FINVIZ", asset_class=asset_class),
         resolve(query, "YAHOO", asset_class=asset_class),
         resolve(query, "SA", asset_class=asset_class),
         resolve(query, "INVESTING", asset_class=asset_class),
     )
-    return {r.provider: r for r in results}
+    return {r.provider: r for r in [disabled, *results]}
 
 
 def clear_cache() -> None:
@@ -980,10 +847,8 @@ def clear_cache() -> None:
 #:   "not carried" knowledge that used to live in ``_YAHOO_UNAVAILABLE`` and
 #:   per-provider if-chains.
 #:
-#: Every spelling below was verified against the live upstreams (the scanner
-#: and the chart API), not copied from another provider's vocabulary: TradingView
-#: search offers ``TVC:USOIL`` but its scanner has no row for it, so the quoted
-#: spot series is ``FX:USOIL``. Bare roots that also name US equities
+#: Every active-provider spelling belongs to the provider column that supplies
+#: it, not another provider's vocabulary. Bare roots that also name US equities
 #: (``NYSE:WTI`` is W&T Offshore, ``NYSE:GOLD`` is Gold.com, ``NYSE:CL`` is
 #: Colgate-Palmolive) must resolve through this table, not through search,
 #: or the dynamic path returns the equity as a "quote" for the commodity.
@@ -991,52 +856,52 @@ INSTRUMENTS: dict[str, dict[str, Any]] = {
     # ── Equity indices ──────────────────────────────────────────────────
     "SPX": {
         "name": "S&P 500", "asset_class": "index",
-        "tradingview": "SP:SPX", "finviz": None,
+        "finviz": None,
         "finviz_note": "Finviz quotes indices only through its indices feed",
         "yahoo": "^GSPC",
         "sa": None, "bloomberg": "SPX:IND",
     },
     "COMP": {
         "name": "NASDAQ Composite", "asset_class": "index",
-        "tradingview": "NASDAQ:IXIC", "finviz": None,
+        "finviz": None,
         "finviz_note": "Finviz quotes indices only through its indices feed",
         "yahoo": "^IXIC",
         "sa": None, "bloomberg": "CCMP:IND",
     },
     "DJI": {
         "name": "Dow Jones Industrial Average", "asset_class": "index",
-        "tradingview": "DJ:DJI", "finviz": None,
+        "finviz": None,
         "finviz_note": "Finviz quotes indices only through its indices feed",
         "yahoo": "^DJI",
         "sa": None, "bloomberg": "INDU:IND",
     },
     "RUT": {
         "name": "Russell 2000", "asset_class": "index",
-        "tradingview": "TVC:RUT", "finviz": None,
+        "finviz": None,
         "finviz_note": "Finviz quotes indices only through its indices feed",
         "yahoo": "^RUT", "sa": None, "bloomberg": "RTY:IND",
     },
     "IWM": {
         "name": "iShares Russell 2000 ETF", "asset_class": "etf",
-        "tradingview": "AMEX:IWM", "finviz": "IWM", "yahoo": "IWM",
+        "finviz": "IWM", "yahoo": "IWM",
         "sa": "iwm", "bloomberg": "IWM:US",
     },
     "VIX": {
         "name": "CBOE Volatility Index", "asset_class": "index",
-        "tradingview": "TVC:VIX", "finviz": None,
+        "finviz": None,
         "finviz_note": "Finviz quotes indices only through its indices feed",
         "yahoo": "^VIX", "sa": None, "bloomberg": "VIX:IND",
     },
     "NDX": {
         "name": "NASDAQ-100", "asset_class": "index",
-        "tradingview": "NASDAQ:NDX", "finviz": None,
+        "finviz": None,
         "finviz_note": "Finviz quotes indices only through its indices feed",
         "yahoo": "^NDX", "sa": None, "bloomberg": "NDX:IND",
     },
     # ── Spot commodities ────────────────────────────────────────────────
     "XAUUSD": {
         "name": "Gold spot", "asset_class": "commodity",
-        "tradingview": "OANDA:XAUUSD", "finviz": None,
+        "finviz": None,
         "finviz_note": "Finviz carries US equities and ETFs only",
         "yahoo": None,
         "yahoo_note": "Yahoo Finance has no spot gold pair; its nearest series "
@@ -1046,7 +911,7 @@ INSTRUMENTS: dict[str, dict[str, Any]] = {
     },
     "XAGUSD": {
         "name": "Silver spot", "asset_class": "commodity",
-        "tradingview": "TVC:SILVER", "finviz": None,
+        "finviz": None,
         "finviz_note": "Finviz carries US equities and ETFs only",
         "yahoo": None,
         "yahoo_note": "Yahoo Finance has no spot silver pair (its series is "
@@ -1055,7 +920,7 @@ INSTRUMENTS: dict[str, dict[str, Any]] = {
     },
     "USOIL": {
         "name": "WTI crude oil spot", "asset_class": "commodity",
-        "tradingview": "FX:USOIL", "finviz": None,
+        "finviz": None,
         "finviz_note": "Finviz carries US equities and ETFs only",
         "yahoo": None,
         "yahoo_note": "Yahoo Finance has no WTI spot series (its series is "
@@ -1071,7 +936,7 @@ INSTRUMENTS: dict[str, dict[str, Any]] = {
     },
     "UKOIL": {
         "name": "Brent crude oil spot", "asset_class": "commodity",
-        "tradingview": "FX:UKOIL", "finviz": None,
+        "finviz": None,
         "finviz_note": "Finviz carries US equities and ETFs only",
         "yahoo": None,
         "yahoo_note": "Yahoo Finance has no Brent spot series (its series is "
@@ -1085,37 +950,38 @@ INSTRUMENTS: dict[str, dict[str, Any]] = {
     # ── Front-month futures (continuous contracts) ──────────────────────
     "GC1!": {
         "name": "COMEX gold front-month future", "asset_class": "futures",
-        "tradingview": "COMEX:GC1!", "finviz": None,
+        "finviz": None,
         "finviz_note": "Finviz carries US equities and ETFs only",
         "yahoo": "GC=F", "sa": None, "bloomberg": "GC1:COM",
     },
     "SI1!": {
         "name": "COMEX silver front-month future", "asset_class": "futures",
-        "tradingview": "COMEX:SI1!", "finviz": None,
+        "finviz": None,
         "finviz_note": "Finviz carries US equities and ETFs only",
         "yahoo": "SI=F", "sa": None, "bloomberg": "SI1:COM",
     },
     "CL1!": {
         "name": "NYMEX WTI crude front-month future", "asset_class": "futures",
-        "tradingview": "NYMEX:CL1!", "finviz": None,
+        "finviz": None,
         "finviz_note": "Finviz carries US equities and ETFs only",
         "yahoo": "CL=F", "sa": None, "bloomberg": "CL1:COM",
     },
     "BZ1!": {
         "name": "NYMEX Brent front-month future", "asset_class": "futures",
-        "tradingview": "NYMEX:BZ1!", "finviz": None,
+        "finviz": None,
         "finviz_note": "Finviz carries US equities and ETFs only",
         "yahoo": "BZ=F", "sa": None, "bloomberg": "BZ1:COM",
-    },    "NG1!": {
+    },
+    "NG1!": {
         "name": "NYMEX Henry Hub natural gas front-month future",
         "asset_class": "futures",
-        "tradingview": "NYMEX:NG1!", "finviz": None,
+        "finviz": None,
         "finviz_note": "Finviz carries US equities and ETFs only",
         "yahoo": "NG=F", "sa": None, "bloomberg": "NG1:COM",
     },
     "HG1!": {
         "name": "COMEX copper front-month future", "asset_class": "futures",
-        "tradingview": "COMEX:HG1!", "finviz": None,
+        "finviz": None,
         "finviz_note": "Finviz carries US equities and ETFs only",
         "yahoo": "HG=F", "sa": None, "bloomberg": "HG1:COM",
     },
@@ -1176,20 +1042,20 @@ _CLASS_NOT_CARRIED = {
 
 #: Every spelling, from every provider's column, folded onto the canonical
 #: name. A caller can therefore ask with any provider's own vocabulary
-#: (``^GSPC``, ``COMEX:GC1!``, ``CL1:COM``) and still land on the right row.
+#: (``^GSPC``, ``GC=F``, ``CL1:COM``) and still land on the right row.
 #: A Bloomberg class suffix (``IWM:US``, ``XAUUSD:CUR``, ``CL1:COM``) is *not*
 #: a spelling of its own: the class token alone (``US``, ``CUR``, ``COM``,
 #: ``IND``) matches every row, so only the full id is folded, never its tail.
 _INSTRUMENT_LOOKUP: dict[str, str] = {}
 for _canonical, _row in INSTRUMENTS.items():
     _INSTRUMENT_LOOKUP[_canonical.lower()] = _canonical
-    for _provider in ("tradingview", "finviz", "yahoo", "sa", "investing", "bloomberg"):
+    for _provider in ("finviz", "yahoo", "sa", "investing", "bloomberg"):
         _spelling = _row.get(_provider)
         if isinstance(_spelling, str) and _spelling:
             _bare = _spelling.split(":", 1)[-1].lower().lstrip("^").rstrip("!")
             # Only fold the bare tail when it is longer than a class suffix,
             # so ``IWM:US`` does not teach the lookup that ``us`` means IWM.
-            if len(_bare) > 3 or _provider == "tradingview":
+            if len(_bare) > 3:
                 _INSTRUMENT_LOOKUP.setdefault(_bare, _canonical)
             _INSTRUMENT_LOOKUP.setdefault(_spelling.lower(), _canonical)
 
@@ -1213,6 +1079,7 @@ _INSTRUMENT_ALIASES: dict[str, str] = {
     "GCF": "GC1!",
     "SIF": "SI1!",
     "CLF": "CL1!",
+    "CL1": "CL1!",
     "BZF": "BZ1!",
     "NGF": "NG1!",
     "HGF": "HG1!",
@@ -1238,11 +1105,11 @@ _ALIASES_LOWER: dict[str, str | None] = {
 def canonical_instrument(symbol: str) -> str | None:
     """Map any provider's spelling of a registered instrument to its row key.
 
-    Understands venue prefixes (``COMEX:GC1!``), Yahoo carets (``^GSPC``),
-    Yahoo futures equals (``GC=F``) and Bloomberg class suffixes
-    (``GC1:COM``), because every provider column of every registered row was
-    folded into the lookup. Returns ``None`` for anything unregistered; the
-    dynamic search path then takes over.
+    Understands Yahoo carets (``^GSPC``), Yahoo futures equals (``GC=F``)
+    and full Bloomberg class suffixes (``GC1:COM``), because active-provider
+    spellings were folded into the lookup. A venue prefix belonging only to a
+    retired provider is not revived by taking its tail. Returns ``None`` for
+    anything unregistered; the dynamic search path then takes over.
     """
     key = symbol.strip().lower().replace(" ", "")
     if not key:
@@ -1251,12 +1118,6 @@ def canonical_instrument(symbol: str) -> str | None:
         return _INSTRUMENT_LOOKUP[key]
     if key in _ALIASES_LOWER:
         return _ALIASES_LOWER[key]
-    if ":" in key:
-        tail = key.split(":", 1)[1]
-        if tail in _INSTRUMENT_LOOKUP:
-            return _INSTRUMENT_LOOKUP[tail]
-        if tail in _ALIASES_LOWER:
-            return _ALIASES_LOWER[tail]
     return None
 
 
@@ -1279,18 +1140,26 @@ def registry_resolution(query: str, provider: str) -> Resolution | None:
     instrument, with ``method="alias"`` and the provider's spelling (or the
     documented reason it is not carried), and ``None`` when the query is not
     registered, so the caller falls through to the dynamic search path.
+    The retired provider always gets a disabled, unresolved result.
 
     The registry is the addressing layer, not the scope layer: it never
     decides who is *asked*, only what ticker each leg is asked for. A
     ``symbol=None`` result states a boundary the provider itself declares.
     """
+    provider = provider.upper()
+    if provider == "TRADINGVIEW":
+        return Resolution(
+            query=query,
+            provider=provider,
+            asset_class="disabled",
+            method="none",
+            note=TRADINGVIEW_DISABLED,
+        )
     canonical = canonical_instrument(query)
     if canonical is None:
         return None
     row = INSTRUMENTS[canonical]
-    provider = provider.upper()
     column = {
-        "TRADINGVIEW": "tradingview",
         "FINVIZ": "finviz",
         "YAHOO": "yahoo",
         "SA": "sa",
@@ -1335,19 +1204,17 @@ def registry_resolution(query: str, provider: str) -> Resolution | None:
 # "strip the venue from this label", "which canonical index is this level".
 # They never touch the network, so they are safe to call in a formatting loop.
 #
-# Registered instruments need a table: ``SPX`` / ``SP:SPX`` / ``^GSPC`` are
+# Registered instruments need a table: ``SPX`` / ``SPX:IND`` / ``^GSPC`` are
 # three names for one instrument and no search API will tell you they are the
 # same series. The table is the list of instruments this server reports, not a
 # guess about arbitrary tickers.
 
-#: Kept for compatibility with existing callers and tests: the index subset of
-#: :data:`INSTRUMENTS`, same row shape as before. Derived, never hand-edited;
-#: new index rows belong in :data:`INSTRUMENTS`.
+#: Active-provider index aliases, derived from :data:`INSTRUMENTS`. Add new
+#: index rows there instead of maintaining a second registry.
 INDEX_ALIASES: dict[str, dict[str, Any]] = {
     canonical: {
         "yahoo": row["yahoo"],
         "finviz": row["finviz"],
-        "tradingview": row["tradingview"],
         "name": row["name"],
     }
     for canonical, row in INSTRUMENTS.items()
@@ -1356,7 +1223,7 @@ INDEX_ALIASES: dict[str, dict[str, Any]] = {
 
 
 def canonical_index(symbol: str) -> str | None:
-    """Map any index spelling (``^GSPC``, ``SPX``, ``SP:SPX``) to its short name.
+    """Map an active index spelling (``^GSPC``, ``SPX:IND``) to its short name.
 
     Thin compatibility wrapper over :func:`canonical_instrument`: an index
     row of the registry answers directly, and an equity/ETF row (``IWM``)
@@ -1434,16 +1301,3 @@ def is_equity(symbol: str) -> bool:
     if "." in raw and not raw.replace(".", "").isalnum():
         return False
     return bool(re.fullmatch(r"[A-Z][A-Z0-9.\-]{0,9}", raw))
-
-
-def to_tradingview_candidates(symbol: str) -> list[str]:
-    """Legacy venue candidates for a bare US ticker.
-
-    Kept for the paths that have not moved to :func:`resolve` yet. New code
-    should call :func:`resolve_tradingview`, which asks TradingView where the
-    symbol actually lives instead of assuming a US venue.
-    """
-    raw = strip_exchange(symbol).strip().upper()
-    if ":" in symbol:
-        return [symbol.strip().upper()]
-    return [f"{venue}:{raw}" for venue in ("NASDAQ", "NYSE", "AMEX")]

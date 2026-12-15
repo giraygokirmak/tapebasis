@@ -9,7 +9,8 @@ from __future__ import annotations
 
 import pytest
 
-from tapebasis import news, tools_tradingview
+from tapebasis import marketaux_service, news, tools_tradingview
+from tapebasis.services import bitcoin_market_service
 
 
 @pytest.fixture(autouse=True)
@@ -21,14 +22,14 @@ def fake_aggregated_news(monkeypatch):
             "published": "2026-11-17T12:00:00Z",
             "published_at": "2026-11-17T12:00:00+00:00",
             "url": "https://news.test/apple",
-            "providers": ["TRADINGVIEW", "FINVIZ"],
+            "providers": ["MARKETAUX", "FINVIZ"],
             "provider_count": 2,
             "consensus": True,
         }
         return {"block": {
             "items": [item], "count": 1, "limit": 10, "unique_stories": 1,
-            "data_provider": "PARTIAL", "providers_answered": ["TRADINGVIEW", "FINVIZ"],
-            "endpoints": {"TRADINGVIEW": "Marketaux news", "YAHOO": "Yahoo news"},
+            "data_provider": "PARTIAL", "providers_answered": ["MARKETAUX", "FINVIZ"],
+            "endpoints": {"MARKETAUX": "Marketaux news", "YAHOO": "Yahoo news"},
             "errors": [{"provider": "YAHOO", "code": "NO_DATA", "message": "fixture"}],
             "shortfall_reason": "available feeds supplied 1 unique valid story; no filler",
         }}
@@ -92,8 +93,8 @@ async def test_local_path_is_attributed_to_finviz_not_tradingview(no_token, fake
     assert result["fields"]["sentiment_score"]["source"] == "FINVIZ"
     assert result["fields"]["news"]["source"] is None
     assert result["fields"]["news"]["coverage"] == "PARTIAL"
-    assert result["fields"]["news"]["supplied"] == ["TRADINGVIEW", "FINVIZ"]
-    assert result["data"]["news"]["providers_answered"] == ["TRADINGVIEW", "FINVIZ"]
+    assert result["fields"]["news"]["supplied"] == ["MARKETAUX", "FINVIZ"]
+    assert result["data"]["news"]["providers_answered"] == ["MARKETAUX", "FINVIZ"]
     assert result["data"]["news"]["items"][0]["consensus"] is True
 
 
@@ -127,8 +128,6 @@ async def test_no_fabricated_score_when_nothing_can_be_scored(no_token, monkeypa
 @pytest.mark.asyncio
 async def test_marketaux_is_preferred_when_a_token_exists(monkeypatch):
     """A token flips the backend to the licensed path, not the local one."""
-    from tapebasis.providers.tradingview.core.services import marketaux_service
-
     monkeypatch.setenv("MARKETAUX_API_TOKEN", "test-token")
 
     def fake_analyze(symbol, category="all", limit=20):
@@ -143,7 +142,12 @@ async def test_marketaux_is_preferred_when_a_token_exists(monkeypatch):
     result = await tools_tradingview.market_sentiment("AAPL")
     assert result["data"]["provider"] == "marketaux"
     assert result["data"]["sentiment_score"] == pytest.approx(0.42)
-    assert "Marketaux" in result["sources"]["TRADINGVIEW"]
+    assert result["data_provider"] == "MARKETAUX"
+    assert result["providers_answered"] == ["MARKETAUX"]
+    assert result["verification"] == "SINGLE_SOURCE"
+    assert result["fields"]["sentiment_score"]["source"] == "MARKETAUX"
+    assert "direct API" in result["sources"]["MARKETAUX"]
+    assert "TRADINGVIEW" not in result["sources"]
 
 
 @pytest.mark.asyncio
@@ -156,8 +160,6 @@ async def test_rejected_token_falls_back_locally_instead_of_reporting_zero(
     could not fetch anything" makes a data gap look like a finding, so the
     invalid-token path must fall back and say why.
     """
-    from tapebasis.providers.tradingview.core.services import marketaux_service
-
     monkeypatch.setenv("MARKETAUX_API_TOKEN", "invalid-token")
 
     def rejected(symbol, category="all", limit=20):
@@ -181,15 +183,8 @@ async def test_combined_analysis_sentiment_leg_needs_no_token(no_token, monkeypa
     """The composite's sentiment leg must also survive without a token."""
     from tapebasis import fv_access, tv_access, yh_access
 
-    async def fake_technical_analysis(symbol, exchange="NASDAQ", timeframe="1D"):
-        return {
-            "price_data": {"current_price": 331.9, "volume": 1000},
-            "rsi": {"value": 41.7},
-            "atr": {"value": 7.4},
-        }
-
-    async def fake_scanner_quote(symbol):
-        return {"ticker": symbol}
+    async def retired_tv_call(*args, **kwargs):
+        raise AssertionError("retired TradingView scanner and TA must not be called")
 
     async def fake_news(symbol, limit=30, include_reactions=True):
         return {"news": [{"headline": "Apple beats estimates"}], "count": 1, "as_of": "x"}
@@ -206,13 +201,14 @@ async def test_combined_analysis_sentiment_leg_needs_no_token(no_token, monkeypa
         return Resolution(
             query=query,
             provider=provider,
-            symbol={"TRADINGVIEW": "NASDAQ:AAPL"}.get(provider, "AAPL"),
+            symbol="AAPL",
             method="explicit",
             confidence=1.0,
         )
 
-    monkeypatch.setattr(tv_access, "technical_analysis", fake_technical_analysis)
-    monkeypatch.setattr(tv_access, "quote", fake_scanner_quote)
+    monkeypatch.setattr(tv_access, "technical_analysis", retired_tv_call)
+    monkeypatch.setattr(tv_access, "quote", retired_tv_call)
+    monkeypatch.setattr(tv_access, "analyst_forecasts", retired_tv_call)
     monkeypatch.setattr(fv_access, "news", fake_news)
     monkeypatch.setattr(fv_access, "snapshot", fake_snapshot)
     monkeypatch.setattr(yh_access, "quote", fake_quote)
@@ -223,3 +219,46 @@ async def test_combined_analysis_sentiment_leg_needs_no_token(no_token, monkeypa
     assert sentiment_leg is not None
     assert sentiment_leg["sentiment_score"] is not None
     assert sentiment_leg["provider"] == "local-vader"
+    assert result["data"]["analysis"] is None
+    assert result["analyst_targets"] == {}
+    assert result["data"]["price_cross_check"]["values"] == {
+        "FINVIZ": 331.9, "YAHOO": 331.9,
+    }
+    assert result["data"]["price_cross_check"]["match"] is True
+    assert result["data_provider"] == "ALL"
+    assert result["providers_answered"] == ["FINVIZ", "YAHOO"]
+    assert "TRADINGVIEW" not in result["sources"]
+    assert "tradingview_technical_analysis" in result["unavailable_features"]
+    assert result["data"]["news"]["data_provider"] == "PARTIAL"
+    assert {error["provider"] for error in result["errors"]} == {"YAHOO"}
+
+
+@pytest.mark.asyncio
+async def test_bitcoin_market_pulse_is_direct_coingecko(monkeypatch):
+    """Keep direct CoinGecko provenance and never contact TradingView."""
+    from tapebasis import tv_access
+
+    async def retired_tv_call(*args, **kwargs):
+        raise AssertionError("retired TradingView market data must not be called")
+
+    def fake_market_pulse():
+        return {
+            "source": "CoinGecko",
+            "bitcoin": {"price_usd": 64000.0},
+            "dominance": {"btc_pct": 54.1},
+        }
+
+    monkeypatch.setattr(
+        tools_tradingview.bitcoin_market_service, "get_bitcoin_market_pulse", fake_market_pulse
+    )
+    assert tools_tradingview.bitcoin_market_service is bitcoin_market_service
+    monkeypatch.setattr(tv_access, "market_snapshot", retired_tv_call)
+    monkeypatch.setattr(tv_access, "quote", retired_tv_call)
+    result = await tools_tradingview.bitcoin_market_pulse()
+    assert result["data_provider"] == "COINGECKO"
+    assert result["providers_answered"] == ["COINGECKO"]
+    assert result["verification"] == "SINGLE_SOURCE"
+    assert result["fields"]["bitcoin"]["source"] == "COINGECKO"
+    assert result["sources"] == {"COINGECKO": "api.coingecko.com/api/v3"}
+    assert result["data"]["bitcoin"]["price_usd"] == 64000.0
+    assert "TRADINGVIEW" not in result["sources"]

@@ -30,7 +30,7 @@ Finviz page would fail for reasons unrelated to the code.
 | --- | --- |
 | `test_reconcile.py` | Fan-out, multi-provider comparison, tolerances, precedence, notice text |
 | `test_tools_merge.py` | End-to-end tool contract with faked providers (`ALL` vs single-source, `not_comparable`), plus the live print replacing the stale regular field and a row's price, change and previous close describing one session |
-| `test_analyst_targets.py` | Finviz and TradingView analyst parsers, provider-specific count populations, identity-free row counting, rating transitions, target bounds and rating buckets, finite-number guards, rate limiting and absent forecast coverage |
+| `test_analyst_targets.py` | Finviz and Investing analyst observations, provider-specific count populations, identity-free row counting, rating transitions, finite-number guards and explicitly absent retired analyst coverage |
 | `test_rating_summaries.py` | Direct provider-specific recommendation summaries, exact-label preservation and empty versus missing observations |
 | `test_upstream_contract.py` | Regression tests for every upstream behaviour found by live probing (see below) |
 | `test_shapers.py` | Pure payload shapers |
@@ -49,8 +49,7 @@ Finviz page would fail for reasons unrelated to the code.
 | `test_finviz_breakdown.py` | The `income-breakdown` island (statement scale, bank row sets, `converted` axes, absent/ETF cases) and the classification-chip markup |
 | `test_indicators_calc.py` | The pure indicator calculators: window means and band values (rolling sums, monotonic deques), warmup `None` regions, Wilder smoothing, the bisect percentile rank and the EGX rank equivalence |
 | `test_yahoo_shaping.py` | Yahoo `meta` fields that were previously dropped: session open/high/low, volume, company name |
-| `test_extended_hours.py` | Pre/post volumes, Yahoo's native overnight header fields and cookie/crumb renewal, two-provider same-occurrence comparison, historical prints, and visible secondary errors |
-| `test_quote_socket.py` | TradingView `qsd` delta merging, deadline and receive error behavior, empty-result caching, and rate-limit conversion |
+| `test_extended_hours.py` | Finviz/Yahoo/StockAnalysis pre/post readings, Yahoo's native overnight header fields and cookie/crumb renewal, same-occurrence comparison, historical prints, visible secondary errors and absence of retired endpoint calls |
 | `test_server.py` | Tool registration, MCP surface |
 | `test_dockerfile.py` | The deployment contract: `tini` as PID 1, the entrypoint argv, `init: true` in compose, MCP image label |
 | `test_packaging.py` | Real wheel/sdist build and isolated installation, MCP stdio smoke, uvx and npm tarball checks. The npm test prepares cold dependencies through the packed launcher before measuring MCP startup |
@@ -85,15 +84,14 @@ contract did not expect:
 
 | Regression | What live probing revealed |
 | --- | --- |
-| Scanner partitioning | A mixed-market scanner batch silently dropped tickers; unresolved symbols are retried in `global` |
 | Yahoo fabricated FX ticker | `XAUUSD=X` is a 404; the suffix rule now requires two real ISO currency codes |
 | Finviz index 404 | `SPX` and `DJI` have no Finviz quote page, and `COMP` is Compass Inc, a real equity |
-| Blocking screener | `screen_stocks` is sync pandas/requests and must run in a worker thread (`blocking_pool.run`), never on the event loop |
-| TradingView search lies | Search offers `OANDA:BTCUSD`; the scanner has no row. Candidates are verified against the scanner, so BTCUSD resolves to `BITSTAMP:BTCUSD` |
+| Blocking provider work | Native Finviz pages, options and local backtest calculations must use the bounded worker pool instead of the event loop |
+| Retired access cannot answer | Legacy handlers stay local, with `errors: []`, explicit disabled status and no provider request |
 | Silent per-provider misses | `stock_prices` must report a `misses` map rather than dropping a ticker |
 | Session-relative fields | A pre-market Finviz close against a prior-close Yahoo print produced a false `change_percent` conflict, now `not_comparable` |
 | Snapshot row duplication | Yahoo answers `USDJPY=X` with `meta.symbol: JPY=X`; rows must join on the requested ticker |
-| Unrelated screener universes | Ranking independently gave zero shared rows; Finviz is now asked about exactly TradingView's tickers |
+| Unrelated screener universes | Independent top-row rankings shared no rows. `stock_screener` now keeps Finviz's own filtering, ordering and pagination, without a second ranking |
 | Finviz chip URL move | The classification chips moved to `/screener/stocks?v=111&f=...`, which silently blanked `sector`/`industry`/`country`/`exchange` on every quote until the parser accepted both spellings |
 | Finviz breakdown scale | The `income-breakdown` island publishes the statement in millions and the segment axes in absolute units; both are now served in one unit with the applied factor stated |
 | Dilution tool answering with revenue | Finviz renders an income statement on the dilution tab for companies it does not model; 29 of 30 large caps got revenue data instead of a stated "no model" |
@@ -117,7 +115,7 @@ src/tapebasis/
 ├── sentiment.py          token-free headline scoring
 ├── symbols.py            dynamic per-provider symbol resolution
 ├── health.py             upstream probes, fingerprints, drift state
-├── tv_access.py          typed access to TradingView's own data
+├── tv_access.py          local disabled guard with no provider access
 ├── fv_access.py          typed access to the Finviz provider
 ├── yh_access.py          typed access to the Yahoo Finance provider
 ├── bb_access.py          typed access to bloomberg.com (reconciliation leg, curl_cffi)
@@ -125,26 +123,30 @@ src/tapebasis/
 ├── catalog.py            tool catalogue (plain data)
 ├── tools_market.py       multi-source tools
 ├── tools_finviz.py       Finviz-only tools
-├── tools_tradingview.py  TradingView-only tools + combined_analysis
+├── tools_tradingview.py  disabled compatibility and direct independent tools
 ├── tools_bloomberg.py    Bloomberg-only tools (one provider asked)
 ├── tools_health.py       health + tool map
-└── providers/            provider implementations (TradingView, Finviz)
+├── services/             local calculations and direct CoinGecko access
+├── marketaux_service.py  direct Marketaux access
+└── providers/finviz/     Finviz's isolated upstream implementation
 ```
 
 ## Adding a multi-source tool
 
 1. **Check which providers can serve it.** Ask every provider that genuinely can. If only one can
    it is a single-source tool, do not fake a comparison.
-2. **Add an accessor** to `tv_access.py` / `fv_access.py` / `yh_access.py` / `sa_access.py` /
-   `bb_access.py` that returns a normalised shape and raises `ProviderError` on failure. Every
+2. **Add an accessor** to `fv_access.py` / `yh_access.py` / `sa_access.py` / `investing_access.py` /
+   `bb_access.py` that returns a normalised shape and raises `ProviderError` on failure. `tv_access.py`
+   is a network-free disabled guard, not an extension point. Every
    accessor must go through `ratelimit.limiter(PROVIDER)` so the new call inherits pacing and
    cooldown.
 3. **Add shapers** to `merge_helpers.py`, pure `dict → dict`, no I/O.
-4. **Add `FieldSpec`s** with whichever of `tv_get`, `fv_get`, `yh_get`, `sa_get` and `bb_get` the
-   provider can supply, plus a tolerance. Mark session-relative fields with `max_skew_seconds`,
+4. **Add `FieldSpec`s** with the getter for each active genuinely supplying provider, plus a
+   tolerance. Do not invent a retired-provider getter. Mark session-relative fields with `max_skew_seconds`,
    `session_boundary=True` and, when the tool can see the clock, `max_age_seconds`.
 5. **Write the tool** in `tools_market.py` using
-   `ask(tv, fv, yh, sa_fn=sa, bb_fn=bb)` + `finalize()`.
+   `ask(None, fv, yh, sa_fn=sa, investing_fn=investing, bb_fn=bb)` + `finalize()`, omitting any
+   capability a provider genuinely cannot supply.
 6. **Register it** in `_TOOLS` and in `catalog.py` with the real provider set.
 7. **Test** with faked providers: all-answer, partial, one-answers, all-fail, a disagreement, and
    a session-skew case.
@@ -187,7 +189,11 @@ marked `NOT_ATTEMPTED`, which is excluded from `errors`.
 
 If the data originates from a different provider than the one whose dataset you are calling, **label
 the actual origin**. `market_sentiment`'s local path is `FINVIZ` because the headlines are Finviz's
-even though the tool lives in `tools_tradingview.py`.
+even though the tool lives in `tools_tradingview.py`. Direct Marketaux sentiment is `MARKETAUX`, and
+direct CoinGecko bitcoin context is `COINGECKO`, never the retired label. When no backend produces
+an observation, set that field's `source` to `NONE`, not a zero or a news feed's provider. Its
+`supplied` and `compared` lists stay empty. An attached news block
+keeps independent coverage and field provenance.
 
 A provider that can supply an overlapping field belongs in `PROVIDER_ORDER`, even if its feed has a
 known delay. Add the label to `DataProvider`, `PROVIDER_NAMES`, `PROVIDER_MEANING` and
@@ -209,13 +215,18 @@ A tool that asks a single provider still returns `SINGLE_SOURCE` by construction
 ## House rules
 
 - A response must never raise. Convert at the boundary; let `reconcile.py` assemble.
-- `NOT_ATTEMPTED` is not an error. Do not add it to `errors`.
+- `NOT_ATTEMPTED` is not an error. Do not add it to `errors`. A disabled legacy compatibility
+  handler keeps `errors: []` and exposes its explicit `tradingview` status plus
+  `provider_calls.not_attempted: ["TRADINGVIEW"]`; `asked`, `answered` and `did_not_answer` stay
+  empty. This is an auditable local state, never a provider failure.
 - Never fabricate a value or a ticker. `None` + a reason beats `0.0` that reads as a real finding, and
   `none` beats a plausible-looking symbol the provider cannot quote.
 - Every upstream call goes through a limiter. A new provider path that bypasses `ratelimit.py`
   reintroduces the burst that gets the process blocked.
 - Velocities and percentages need a sign convention; state it where it is computed.
 - Provider code does not import from the orchestration layer. Keep the dependency one-way.
+- The retained `tv` position in `reconcile.ask` is for type and caller compatibility. Ordinary tools
+  pass `None` there, request no retired endpoint, and add no retired-provider coverage or error.
 
 ## Quality gate
 

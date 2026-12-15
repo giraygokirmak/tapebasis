@@ -32,6 +32,7 @@ _PRICE_URL = (
 
 
 def _http_get_json(url: str) -> dict:
+    """Fetch one public JSON document with the service's bounded timeout."""
     req = urllib.request.Request(url, headers={"User-Agent": _UA, "Accept": "application/json"})
     with urllib.request.urlopen(req, timeout=_TIMEOUT) as resp:
         return json.loads(resp.read().decode("utf-8"))

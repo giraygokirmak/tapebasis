@@ -9,12 +9,11 @@ def rating_summary(
 ) -> dict[str, Any] | None:
     """Return one provider's total, exact label counts and grouped categories.
 
-    ``label_counts`` preserves the provider's exact classes when supplied.
-    TradingView's five scanner bucket keys serve as its label map only when no
-    exact-label map is provided; Finviz keeps actual labels such as Overweight,
-    In-line and Mkt Perform before its broad Buy,
-    Hold and Sell grouping. ``unlabeled_row_count`` permits reconciliation for
-    blank last labels and stays null where the provider offers no such concept.
+    ``label_counts`` preserves the provider's exact classes when supplied;
+    otherwise the distribution keeps that provider's own grouping. Finviz keeps
+    actual labels such as Overweight, In-line and Mkt Perform before its broad
+    Buy, Hold and Sell grouping. ``unlabeled_row_count`` permits reconciliation
+    for blank last labels and stays null where the provider has no such concept.
     No institution or analyst name is needed to calculate or consume the result.
 
     The total belongs to the explicitly named population. It is never filled

@@ -7,7 +7,7 @@ is about to quote.
 
 Providers are first-class peers, asked in parallel:
 
-``TRADINGVIEW``  TradingView's scanner and chart websocket.
+``TRADINGVIEW``  Retired compatibility label; no upstream access is attempted.
 ``FINVIZ``       finviz.com HTML and JSON islands.
 ``YAHOO``        query1.finance.yahoo.com chart API.
 ``SA``           stockanalysis.com's consolidated quote API, US equities/ETFs.
@@ -79,6 +79,8 @@ class DataProvider(str, Enum):
     INVESTING = "INVESTING"
     BLOOMBERG = "BLOOMBERG"
     EQUIBLES = "EQUIBLES"
+    MARKETAUX = "MARKETAUX"
+    COINGECKO = "COINGECKO"
     NONE = "NONE"
 
 
@@ -107,6 +109,13 @@ PROVIDER_ORDER: tuple[str, ...] = (
 #: attempt. It is absent from symbol discovery, health HTTP fan-out and prices.
 RECONCILIATION_PROVIDER_ORDER: tuple[str, ...] = (*PROVIDER_ORDER, "EQUIBLES")
 
+#: Direct, separate news and market-data providers, never TradingView aliases.
+CAPABILITY_PROVIDER_ORDER: tuple[str, ...] = (
+    *RECONCILIATION_PROVIDER_ORDER, "MARKETAUX", "COINGECKO"
+)
+MARKETAUX = "MARKETAUX"
+COINGECKO = "COINGECKO"
+
 #: Providers for which a tool may arbitrate a market print by timestamp.
 #: Equibles historical observations do not enter this arbitration merely
 #: because they appeared next to another provider's reading.
@@ -121,6 +130,8 @@ PROVIDER_NAMES: dict[str, str] = {
     "INVESTING": "Investing.com",
     "BLOOMBERG": "Bloomberg",
     "EQUIBLES": "Equibles",
+    "MARKETAUX": "Marketaux",
+    "COINGECKO": "CoinGecko",
 }
 
 
@@ -148,8 +159,8 @@ PROVIDER_MEANING: dict[DataProvider, str] = {
         "separate axis: check `comparisons` for whether the readings match."
     ),
     DataProvider.TRADINGVIEW: (
-        "Data came from TRADINGVIEW only. The other providers did not supply "
-        "this field, so the value is single-source and NOT corroborated."
+        "TRADINGVIEW is a retired compatibility label, not an available market-data "
+        "source. Disabled capabilities return NONE with NOT_ATTEMPTED instead."
     ),
     DataProvider.FINVIZ: (
         "Data came from FINVIZ only. The other providers did not supply this "
@@ -184,6 +195,14 @@ PROVIDER_MEANING: dict[DataProvider, str] = {
         "delay with the data. Separate Equibles-only datasets never imply that "
         "their values were compared with another provider."
     ),
+    DataProvider.MARKETAUX: (
+        "Data came directly from MARKETAUX. It is not TradingView data and is "
+        "single-source unless another named news provider supplied the story."
+    ),
+    DataProvider.COINGECKO: (
+        "Data came directly from COINGECKO. It is single-source and not "
+        "presented as a TradingView or another provider's observation."
+    ),
     DataProvider.NONE: (
         "No provider could supply this data. Do not present any value for it."
     ),
@@ -211,9 +230,8 @@ class ProviderError(Exception):
 
 #: The codes the reconciliation and access layers emit themselves, so a client
 #: can branch on a value that is stated here rather than discovered by
-#: experiment. The provider service layers carry their own ``ErrorCode`` enums
-#: (:mod:`tapebasis.providers.finviz.core.errors` and the TradingView one); those
-#: values pass through unchanged and are a superset of this list.
+#: experiment. The Finviz service layer carries its own ``ErrorCode`` enum;
+#: those values pass through unchanged and are a superset of this list.
 #:
 #: ``TIMEOUT`` and ``UPSTREAM_TIMEOUT`` are deliberately distinct: the first is
 #: this server's own deadline expiring on a paced leg (Bloomberg's page path), so

@@ -1,18 +1,16 @@
-"""tapebasis, one MCP server that cross-checks multiple market-data providers.
+"""tapebasis, one MCP server that cross-checks independent market-data providers.
 
 Run over stdio (default) or streamable HTTP::
 
     tapebasis                       # stdio
     tapebasis streamable-http --host 0.0.0.0 --port 8000
 
-Every tool response carries ``data_provider`` ∈ ``ALL`` / ``TRADINGVIEW`` /
-``FINVIZ`` / ``YAHOO`` / ``SA`` / ``BLOOMBERG`` / ``EQUIBLES`` / ``NONE``,
-and any upstream schema drift detected by the health monitor is reported inside
-the same response. Equibles is an isolated authenticated data surface, never a
-leg whose values get merged into another provider's quote.
-Bloomberg is a reconciliation leg whose equity quotes are exchange-delayed;
-StockAnalysis is one whose coverage is US-only. Both are reported rather than
-counted as disagreements or as missing data.
+Every response names its provider coverage and field provenance. Finviz, Yahoo,
+StockAnalysis, Investing.com and Bloomberg retain independent access paths.
+Direct Marketaux news and CoinGecko market context use their own labels. Legacy
+TradingView capabilities return explicit disabled states without network access.
+Equibles is an isolated authenticated data surface, never merged with another
+provider. Bloomberg delays and StockAnalysis scope remain explicit.
 """
 from __future__ import annotations
 
@@ -32,18 +30,22 @@ from .providers_state import PROVIDER_MEANING
 logger = logging.getLogger("tapebasis")
 
 INSTRUCTIONS = (
-    "Market data from multiple independent providers (TradingView, Finviz, Yahoo "
-    "Finance, StockAnalysis and Bloomberg), each fetched natively and asked in "
-    "parallel where their definitions permit comparison. Equibles supplies separate "
-    "authenticated fundamental and licensed-data tools; its fields are never merged "
-    "with another provider. Every tool result includes `data_provider`, one of ALL, "
-    "TRADINGVIEW, FINVIZ, YAHOO, SA, BLOOMBERG, EQUIBLES or NONE.\n\n"
+    "Market data from Finviz, Yahoo Finance, StockAnalysis, Investing.com and "
+    "Bloomberg, each fetched natively and asked independently where their definitions "
+    "permit comparison. Equibles supplies separate authenticated fundamental and "
+    "licensed-data tools; its fields are never merged with another provider. Every "
+    "result includes explicit provider coverage. Direct MARKETAUX news and COINGECKO "
+    "market context are labeled with their own sources.\n\n"
     "HOW TO READ IT:\n"
     "- ALL: every provider that was asked answered. This is COVERAGE, not agreement. "
-    "Check `comparisons` for whether the readings match, and `providers_answered` for "
-    "exactly which providers contributed.\n"
-    "- TRADINGVIEW, FINVIZ, YAHOO, SA, BLOOMBERG or EQUIBLES: only that provider had "
-    "the data. You MUST tell the user this figure is single-source and not cross-verified.\n"
+    "Check `comparisons` and `providers_answered`. Disabled TradingView compatibility "
+    "legs are never asked and do not create errors or PARTIAL coverage.\n"
+    "- FINVIZ, YAHOO, SA, INVESTING, BLOOMBERG, EQUIBLES, MARKETAUX or COINGECKO: only "
+    "that provider had the data. You MUST tell the user this figure is single-source "
+    "and not cross-verified.\n"
+    "- TRADINGVIEW is a retired compatibility label, not a live source. Legacy "
+    "TradingView-only tools return NONE with TRADINGVIEW NOT_ATTEMPTED and make no "
+    "network request. No alternative scanner or data feed replaces them.\n"
     "- EQUIBLES: retain the exact 'Data by Equibles' attribution, `as_of`, freshness "
     "and `reporting_delay` fields with the observation. Historically reported values "
     "are not live. TAPEBASIS_EQUIBLES_API_KEY is the only local configuration; a "
@@ -60,8 +62,8 @@ INSTRUCTIONS = (
     "serves, so SA/YAHOO agreement is weak corroboration, not two independent witnesses.\n"
     "- NONE: no primary value; do not invent one. A separate `news` block may still "
     "have its own coverage.\n\n"
-    "Symbol news comes only from TradingView's licensed Marketaux feed, Finviz and "
-    "Yahoo Finance; StockAnalysis, Bloomberg and Equibles have no symbol-news adapter here. "
+    "Symbol news comes only from direct Marketaux, Finviz and Yahoo Finance; "
+    "StockAnalysis, Bloomberg and Equibles have no symbol-news adapter here. "
     "News-bearing calls return the newest 10 real unique stories by default. Each "
     "story's `consensus` requires multiple providers and means provider corroboration, "
     "not independent editorial verification. Read `news.data_provider`, "
@@ -73,9 +75,8 @@ INSTRUCTIONS = (
     "`not_comparable` with the reason instead of being called a disagreement: the prints "
     "describe different sessions, one is past the staleness ceiling, or the field has no "
     "shared definition at all (an FX day change, since spot FX has no single official "
-    "previous close). Symbols are resolved per provider, so `XAUUSD` "
-    "reaches TradingView as OANDA:XAUUSD while Yahoo, Finviz and StockAnalysis report "
-    "that they do not carry it; `resolutions` records how each ticker was derived.\n\n"
+    "previous close). Symbols are resolved per active provider; `resolutions` records "
+    "how each ticker was derived and a disabled compatibility leg stays unresolved.\n\n"
     "Per-field provenance is in `fields`: `source` names the one provider for a "
     "compared value. For merged `news`, `source` is null and `coverage` plus `supplied` "
     "names the independent news coverage. `compared` holds providers actually judged, "

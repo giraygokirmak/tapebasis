@@ -44,7 +44,7 @@ _POOL = "yahoo"
 #: short: it exists to absorb the duplicate asks one agent turn makes (a quote,
 #: then a comparison of the same quote) and to make a repeated ``market_indices``
 #: free, not to serve a stale price. The other providers carry the same kind of
-#: cache (TradingView 15 s, Finviz 30 s, StockAnalysis 20 s, Bloomberg 60 s);
+#: cache (Finviz 30 s, StockAnalysis 20 s, Bloomberg 60 s);
 #: Yahoo was the only one without it.
 _CACHE_TTL = float(os.environ.get("TAPEBASIS_YAHOO_CACHE_TTL", "15"))
 _CHART = "https://query1.finance.yahoo.com/v8/finance/chart"
@@ -78,7 +78,7 @@ def _cookie_session() -> Any:
     Isolated here so tests can replace the remote handshake without exposing a
     parser from another provider as this access layer's credentials.
     """
-    from .providers.tradingview.core.services.options_service import _get_session
+    from .services.options_service import _get_session
 
     return _get_session()
 
@@ -535,7 +535,7 @@ async def extended_hours(symbol: str) -> dict[str, Any]:
     from the upstream payload), so this is genuinely Yahoo data, labelled as
     such, not a hidden leg of another provider.
     """
-    from .providers.tradingview.core.services.extended_hours_service import (
+    from .services.extended_hours_service import (
         _shape_extended_hours,
     )
 
@@ -655,7 +655,7 @@ async def options(symbol: str, expiry: str | None = None) -> dict[str, Any]:
     serialised through this provider's limiter, and the payload is labelled
     YAHOO because that is whose feed it is.
     """
-    from .providers.tradingview.core.services.options_service import get_options_chain
+    from .services.options_service import get_options_chain
 
     async def _once() -> dict[str, Any]:
         # ``call`` did the pacing; the handshake is inside the thread, not here.

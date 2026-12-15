@@ -5,16 +5,75 @@ violate by accident.
 
 ---
 
-## 1. Ten provider states, not two
+## TradingView access removal and local compatibility
 
-**Decision:** `ALL` / `PARTIAL` / `TRADINGVIEW` / `FINVIZ` / `YAHOO` / `SA` / `INVESTING` /
-`BLOOMBERG` / `EQUIBLES` / `NONE`, never a boolean like `verified: true`.
+**Decision:** TradingView scanner, symbol-search, page, websocket and data-feed access is removed,
+including its dependency, provider implementations, packaged symbol lists and health probes. No
+replacement package, access route or lookalike provider supplies those retired capabilities.
+Finviz, Yahoo, StockAnalysis, Investing and Bloomberg retain independent native behavior.
+Direct Marketaux is labelled only `MARKETAUX`, direct CoinGecko only `COINGECKO`, and local
+sentiment over Finviz headlines `FINVIZ`. Authenticated Equibles stays isolated with its existing
+attribution, plan and freshness contract.
+
+**Why:** access retirement is a capability boundary, not a test of whether an alternative client can
+reach the same upstream. Substituting another implementation or assigning another provider's
+observations to `TRADINGVIEW` would restore the access under a different name and fabricate
+provenance. A removed provider cannot create a comparison, health verdict, rate-limit cooldown or
+requested-scope failure. Test fixtures using retired column names, sockets or addresses document
+only the old behavior and do not request upstream access.
+
+**Current contract:** every legacy `TRADINGVIEW` capability returns locally with
+`data_provider: NONE`, `verification: UNAVAILABLE`, `data: null`, `errors: []`,
+`availability: DISABLED`, the legacy `arguments` and a `tradingview` block carrying
+`status: DISABLED`, `provider: TRADINGVIEW`, `attempted: false`, `code: NOT_ATTEMPTED` and the
+retirement reason. `provider_calls` has `asked: []`, `answered: []`, `did_not_answer: []` and
+`not_attempted: ["TRADINGVIEW"]`. This is local diagnostics, not an upstream error, requested
+provider scope or cause of `PARTIAL`. `TRADINGVIEW` must not appear in live `providers_answered`,
+`comparisons`, `sources`, `freshness` or a served resolution. `resolve_tradingview` returns a local
+`none` result; `tv_access` raises typed `NotApplicable` without performing I/O. Its pure limiter
+state says `enabled: false` and creates no limiter.
+
+This boundary does not disable surviving tools. `stock_screener` uses only Finviz's native US
+filters, sorting and pagination. A later page is not requested after a terminal page, so no unused
+coroutine or surplus upstream request remains. Artifact tests inspect built wheel and sdist members
+and dependency metadata: retired transports and coinlists are absent, while independent services and
+network-free compatibility guards remain packaged. Historical records and guard tests may mention the
+retired provider in an sdist, so the path assertion applies to Python modules under the retired
+provider tree. Active Finviz modules with similar basenames remain both packaged and asserted.
+Runtime metadata drops the unused pandas, requests, feedparser and direct python-dateutil requirements.
+The provider review found no imports of these packages in retained code; their incidental transitive
+installation is not a direct dependency claim. Registry examples distinguish unavailable spot
+quotes from active Yahoo `BZ=F` and Bloomberg `BZ1:COM` front-month Brent futures. Backtests and market
+snapshots use only Yahoo. Extended pre/post
+prices still come from Finviz, Yahoo and StockAnalysis, while Yahoo alone supplies the overnight
+header. `technical_analysis` serves independent Finviz/Yahoo observations with null retired
+analysis. `combined_analysis` retains independent Finviz/Yahoo prices, merged news and sentiment,
+while retired technical and analyst features remain explicitly empty with reasons and add no
+failure or scope.
+
+**Retired historical record:** entries below that describe TradingView requests, symbols, timestamps,
+rankings, analyst populations, websockets or health states are retired implementation history, not
+current behavior or permission. Retained measurements explain the surviving session and comparability
+rules, not a reason to restore access. Their old operational paragraphs are explicitly superseded by
+this decision, without deleting the history of earlier repairs. Current-rule paragraphs state the
+active providers and are not historical instructions.
+
+---
+
+## 1. Provider states, not a boolean
+
+**Decision:** explicit coverage labels include `ALL`, `PARTIAL`, the active provider identities
+and `NONE`, never a boolean like `verified: true`. Direct `MARKETAUX` and `COINGECKO` observations
+retain their exact origin labels. The enum may retain `TRADINGVIEW` for compatibility, but it is
+not served coverage: a legacy disabled handler is always `NONE` with `errors: []` and its separate
+`TRADINGVIEW` / `NOT_ATTEMPTED` diagnostic. It never creates requested scope or `PARTIAL`.
 
 **Why:** "verified" collapses two different facts: *how many providers answered* and *whether they
-agreed*. A boolean loses the case that matters most: several answered and disagreed. With an explicit
-state per provider plus `comparisons`, that case is visible instead of hidden. Bloomberg,
-StockAnalysis and Investing.com were added later as further legs with their own properties, see
-decisions 30 and 35 and the Investing decision below.
+agreed*. A boolean loses the case that matters most: multiple providers answered and disagreed.
+With an explicit state per provider plus `comparisons`, that case is visible instead of hidden.
+Bloomberg, StockAnalysis and Investing.com were added later as further active legs with their own
+properties, see decisions 30 and 35 and the Investing decision below. The retired label remains
+only in its local status and `provider_calls.not_attempted`, not in answering or independent sets.
 
 **Consequence:** `ALL` means "every provider that was asked answered", not "they agree". Agreement
 lives in `comparisons[].match`. This is documented in several places because it is the single easiest
@@ -66,7 +125,8 @@ freshest print is the defensible choice, and `freshness.reason` plus the notice 
 to parse the sentence.
 
 Ties, and cases where no provider reports a usable timestamp, fall back to a fixed documented order
-(`FINVIZ`, `TRADINGVIEW`, `YAHOO`, `SA`, `INVESTING`, `BLOOMBERG`), not to whichever label happened to be first.
+(`FINVIZ`, `YAHOO`, `SA`, `INVESTING`, `BLOOMBERG`), not to whichever label happened to be first.
+A retained retired entry in the internal display order is inert and never a tie-break candidate.
 Only providers that share the newest instant are tie-break candidates, so a stale provider can never
 win against fresher ones.
 
@@ -99,7 +159,17 @@ providers that expose no observation time at all: agreement cannot be *proven*, 
 ## 6. Single-source data is served, not withheld
 
 **Decision:** if one provider answers, serve it, labelled and with an explicit "not corroborated"
-notice.
+notice. A valid Bloomberg identity is sufficient to request `stock_quote` when no other provider
+resolves the instrument: `XAUUSD` stays spot gold and reaches only `XAUUSD:CUR`. Its resolved failure
+must stay a Bloomberg error, never become `INVALID_TICKER`. An unresolved identity is `NOT_ATTEMPTED`
+and does not count as an attempted empty quote. Finviz normalization and mechanical US ticker guesses
+are fetch addresses, not identity proof. Native search or an explicit/registry identity admits them;
+ordinary Bloomberg symbols need that corroboration from native Yahoo or Investing search, or an
+existing resolved Finviz/StockAnalysis quote address. A normalization-only address on its own remains
+insufficient, while an explicit class-suffixed Bloomberg id is directly admitted. Resolver errors preserve
+their typed failure but are not affirmative identity proof. `stock_prices` uses the same admission
+predicate as `stock_quote`, so a bare batch ticker cannot become an unverified Bloomberg US slug. A
+known non-equity registry instrument such as spot gold keeps its own Bloomberg address.
 
 **Why:** withholding one provider's valid data would be worse than serving it with a caveat. The
 failure mode we care about is a *number presented as verified when it is not*, not the existence of
@@ -124,10 +194,9 @@ errors, destroying the signal for real failures.
 the provider's own quote endpoint before returning it.
 
 **Why:** a hardcoded table cannot keep up and, worse, fails as a *wrong-but-plausible* ticker that
-breaks six layers later. But trusting provider search is not enough either: TradingView's symbol
-search offers `OANDA:BTCUSD`, while its scanner has no row for it. Resolution that stops at search
-hands the quote path an unquotable ticker and a real instrument is reported as unavailable. So
-candidates are verified against the scanner, and `BTCUSD` resolves to `BITSTAMP:BTCUSD`.
+breaks later request layers. Active candidates are consequently checked against their provider's
+own native identity and quote behavior. Retired symbol search is never consulted and supplies no
+candidate verification.
 
 The same rule explains what is *not* returned: Yahoo has no spot-gold pair (`XAUUSD=X` is HTTP 404)
 and its nearest series is COMEX gold futures (`GC=F`), a different instrument at a different price.
@@ -139,7 +208,7 @@ Results are cached per `(provider, query)` for an hour.
 
 ## 9. Every provider is rate-limited, and the cooldown is shared
 
-**Decision:** every request to every provider passes a `ProviderLimiter` with a minimum interval, a
+**Decision:** every active request to every active provider passes a `ProviderLimiter` with a minimum interval, a
 concurrency cap, a process-wide exponential cooldown after a `429`, and a short TTL cache.
 
 **Why:** retrying harder is the wrong reaction to a rate limit; it deepens the block. Pacing and a
@@ -149,23 +218,22 @@ duplicate questions an agent naturally asks in one turn. Bloomberg is the bounde
 its limiter rejects promptly with `UPSTREAM_RATE_LIMIT` during shared cooldown rather than holding
 another caller until it expires. Its separate failure circuit adds the 60-second `open` interval.
 
-**Consequence:** Yahoo is paced slowest (one at a time, 1 s apart) because it starts answering `429`
-after a short burst. TradingView's chart websocket signals a block as `invalid symbol` or
-`resolve error` rather than `429`; those are treated as rate limiting too, because they are
-IP-scoped, not ticker-scoped. Reporting a valid symbol as nonexistent because of a block would be a
-wrong answer, not a bad ticker.
+**Consequence:** Yahoo is paced conservatively (one at a time, 1 s apart) because it starts answering
+`429` after a short burst. Retired access has no active limiter, socket or error-classification
+path. Its compatibility responses cannot be diagnosed as an upstream rate limit.
 
 ---
 
 ## 10. Multiple independent legs, no proxying
 
-**Decision:** TradingView, Finviz and Yahoo each hit genuinely different upstreams through their own
-access module. Every provider added later (Bloomberg, StockAnalysis, Investing.com) follows the same rule.
+**Decision:** Finviz and Yahoo each hit genuinely different upstreams through their own access
+modules. Bloomberg, StockAnalysis and Investing.com follow the same rule. Direct Marketaux and
+CoinGecko calls keep their own identities, and a retired label never wraps another provider's data.
 
 **Why:** cross-verification is only meaningful if the sources are independent. An earlier version of
-this server took TradingView's price from Yahoo's chart API: two legs, one upstream wearing two
-labels, a comparison that could only ever agree. That is worse than no comparison, because it looks
-like confirmation.
+this server derived a second labelled price from Yahoo's chart API: multiple legs, one upstream
+wearing multiple labels, a comparison that could only ever agree. That is worse than no comparison,
+because it looks like confirmation.
 
 **Consequence:** `sources` names the upstream each leg actually called, so a reader can check the
 independence claim rather than trust it.
@@ -174,8 +242,9 @@ independence claim rather than trust it.
 
 ## 11. Health probes bypass the provider code
 
-**Decision:** `health.py` probes upstreams directly, not through `tv_access`/`fv_access`/`yh_access`.
-Investing is the explicit exception: plain `httpx` cannot establish its required TLS browser
+**Decision:** `health.py` probes active upstreams directly, not through `fv_access`/`yh_access`.
+There is no retired-provider probe; `tv_access` is a network-free compatibility guard. Investing is
+ the explicit exception: plain `httpx` cannot establish its required TLS browser
 fingerprint, so its local probe reuses only the TLS-aware search/page access while independently
 verifying exact NVDA identity and quote timestamp behavior.
 
@@ -264,7 +333,7 @@ silent switch from licensed to locally-computed numbers would misrepresent the o
 
 ## 19. News sources were evaluated for independence, not just availability
 
-**Decision:** merge valid stories directly from Finviz, Yahoo and the optional licensed Marketaux
+**Decision:** merge valid stories directly from Finviz, Yahoo and the optional direct Marketaux
 feed, with no primary feed hiding a newer story from another. Score the separate sentiment leg
 locally when licensed entity sentiment is unavailable. The original source evaluation follows.
 
@@ -279,9 +348,9 @@ locally when licensed entity sentiment is unavailable. The original source evalu
 | Reddit / StockTwits | Blocked (`403`) from this network |
 | Finnhub / Polygon / Tiingo / AlphaVantage | All require a token, the opposite of the goal |
 
-Yahoo's *chart* API is used for prices and its `/v1/finance/search` feed for headlines. Both are
-separate upstreams from Finviz and from TradingView's scanner, so Yahoo counts as an independent
-leg. The result: no tool needs a key, and no third party's terms are strained to achieve it.
+Yahoo's *chart* API is used for prices and its `/v1/finance/search` feed for headlines. Each active
+price and news provider has its own upstream. The result: no general tool needs a key, and no third
+party's terms are strained to achieve it.
 
 ---
 
@@ -299,9 +368,10 @@ comparison that always "disagrees" and a canonical key that silently mixes two t
 
 **Decision:** never merge them into one `earnings_date`.
 
-**Why:** Finviz's is the **last reported** quarter's timestamp (the anchor for its results tables);
-TradingView's is the **upcoming** release. They answer different questions. Merging them would
-produce a date that is right for neither.
+**Why:** Finviz's is the **last reported** quarter's timestamp, the anchor for its results tables.
+Yahoo supplies the separate upcoming release when it has one. They answer different questions.
+Merging them would produce a date that is right for neither; no retired forecast supplies the next
+date or a fallback for Yahoo.
 
 ---
 
@@ -314,18 +384,19 @@ a data conflict would generate false mismatches on exactly the contracts people 
 
 ---
 
-## 23. The screener compares the same instruments, not two rankings
+## 23. The screener uses Finviz's native universe
 
-**Decision:** TradingView ranks the market; Finviz is then asked about **exactly those tickers** and
-the price is compared per row.
+**Current decision:** `stock_screener` accepts only `america`, `us` or `usa`, and delegates filtering,
+ordering and consecutive pagination to Finviz. It retains only the requested number of returned rows.
+Unsupported country values get the local disabled contract documented above, with `errors: []` and no
+requested retired-provider scope.
 
-**Why:** the obvious design, ask both providers for their own top-N and compare, compares two
-unrelated universes. A market-cap ranking and a day-%-change ranking share no rows, so the "multi-
-source" screen was silently single-source. It looked cross-checked while nothing was checked.
+**Why:** comparing independently ranked top rows compares unrelated universes. One provider's native
+ranked result is honestly `FINVIZ` single-source, with no simulated row agreement.
 
-**Consequence:** Finviz screener rows carry no print time, so a per-row match cannot be *proven* to
-describe the same session. Those rows are reported as `not_comparable` (with `require_all_times=True`)
-rather than as agreement, and the envelope says no row could be confirmed.
+**Retired historical record:** the previous two-stage retired-provider ranking and precisely matching
+second-provider ticker screen is superseded. It described an earlier implementation and must not be
+read as current access.
 
 ---
 
@@ -385,9 +456,10 @@ their difference a provider conflict blames the feed for the market moving.
 - The seconds ceiling alone is blind to a session roll: two prints 30 s apart across midnight ET
   are a whole session apart in meaning and pass any threshold. Comparing them reports a false
   conflict, which is the one outcome a verification tool cannot afford.
-- The measured floor for the ceiling is not zero. Two *live* endpoints were observed 604 s apart on
-  a thin contract (gold futures: TradingView 09:13:15Z, Yahoo 09:03:11Z). A tighter ceiling buys
-  apparent rigor by discarding valid comparisons.
+- **Retired historical record:** the original ceiling was calibrated with a former retired-provider
+  observation on a thin contract. Those observations are not current quotes or permission to contact
+  the retired provider again. The surviving guard still uses the evidenced skew, session and age
+  boundaries with active providers.
 - Skew compares providers to *each other*, so a feed that froze together with its peers has zero
   skew and passes. Only a comparison against the clock sees that. The ceiling is therefore absolute,
   but applied only within one session date: a quote legitimately ages overnight and across a long
@@ -402,17 +474,17 @@ caller passes `now`. Fixtures dated in the past are therefore not silently aged 
 
 ## 29. An FX day change is never called a conflict
 
-**Decision:** when any provider resolves the instrument to FX (`forex` on TradingView, `currency` on
-Yahoo), `change_percent` is reported from every provider but marked `not_comparable` with an explicit
-reason. `stock_quote` and `stock_prices` both apply the rule.
+**Decision:** when an active provider resolves the instrument to FX (Yahoo's `currency` class, for
+example), `change_percent` is reported from every provider but marked `not_comparable` with an
+explicit reason. `stock_quote` and `stock_prices` both apply the rule.
 
 **Why:** the guards in decision 28 all assume the field has one definition and the providers merely
 observe it at different moments. FX breaks that assumption. Spot FX has no single official previous
-close, so each provider picks its own daily roll; measured live on EURUSD, TradingView reported a
-day change of 0.0935 % and Yahoo 0.3101 % on prints one second apart, from baselines of 1.12289 and
-1.12072. Both are correct against their own baseline, which means a tolerance cannot separate a real
-conflict from a difference in definition. Widening the tolerance to hide it would also hide genuine
-conflicts in the same field for every other instrument.
+close, so each provider picks its own daily roll. **Retired historical record:** an earlier EURUSD
+measurement found different retired-provider and Yahoo baselines. That retired reading is not
+currently requested or served. The surviving rule does not need it: an independently defined
+baseline cannot be repaired by widening the tolerance, which would also hide genuine conflicts in
+the same field for every other instrument.
 
 **Consequence:** every FX `stock_quote` call would otherwise carry `Providers disagree on:
 change_percent` and name the field in `warnings`, which is exactly the alarm fatigue the whole
@@ -495,9 +567,9 @@ wrote the mapping.
 this rule found the same failure everywhere: the request was made, the value arrived, the mapping
 stopped short.
 
-| Where | What arrived and was dropped |
+| Where | What arrived and was dropped in the historical audit |
 | --- | --- |
-| TradingView scanner | `open`, `high`, `low` (the session range), `premarket_volume`, `postmarket_volume`, `update_mode` (the feed's own delay), `subtype` |
+| Retired scanner, historical evidence only | `open`, `high`, `low`, extended-session volumes, update mode and subtype; none is currently requested or served |
 | Yahoo chart `meta` | `regularMarketDayHigh`, `regularMarketDayLow`, `regularMarketOpen`, `regularMarketVolume`, `shortName` |
 | Finviz quote page | the whole `income-breakdown` JSON island, plus `website`, `logo_url`, `market_cap_class` |
 | Bloomberg quote page | `dayRange` (as a pair, never split into high/low), `earningsPerShare` |
@@ -507,12 +579,10 @@ across some providers while another had been asked and had answered. A compariso
 answering provider claims more precision than it has. The same applies to the day range, which two
 providers published and no tool exposed.
 
-**Consequence:** `stock_quote` compares `day_open` / `day_high` / `day_low` and Yahoo's `volume` joins
-the same cross-check as every other provider. `feed_mode` states the scanner's own delay
-(`delayed_streaming_900` vs `streaming`), the same distinction Bloomberg's `exchange_delay` already
-made for its leg. The
-TradingView identity fields (`instrument_type`, `instrument_subtype`) ride along labelled
-`TRADINGVIEW` because only that provider publishes them.
+**Consequence:** `stock_quote` compares `day_open` / `day_high` / `day_low`, and Yahoo's volume joins
+the cross-check with other active suppliers. Bloomberg's `exchange_delay` preserves a comparable
+feed-timing constraint. No retired feed mode, identity field or other dropped scanner value is
+reconstructed or added to current envelopes.
 
 **The corollary:** a provider field that is *not* comparable is still served. `beta`, `eps_ttm` and
 `dividend_yield` stay out of `comparisons` on purpose: measured live they diverge by construction
@@ -579,8 +649,8 @@ not cover is taken from the provider order that starts with the freshest print.
 
 **Why:** `setdefault` means the first writer wins, and the loop iterated the *reverse* of the
 freshness order while a comment claimed the opposite. Every uncontested field therefore came from the
-stalest provider. On a live quote that served a four-day-old TradingView sector over a fresh Finviz
-one, and it would have quietly overridden Finviz's EPS with Bloomberg's delayed page once Bloomberg's
+stalest provider. A historical live quote served a four-day-old retired-provider sector over a fresh
+Finviz one, and it would have quietly overridden Finviz's EPS with Bloomberg's delayed page once Bloomberg's
 `eps` joined the shaped payload.
 
 The compared fields were never affected: they have their own selection. This only decides the fields
@@ -679,21 +749,20 @@ several providers at once.
 
 ---
 
-## 37. One instrument registry, not five per-provider tables
+## 37. One instrument registry, not per-provider copies
 
 **Decision:** indices and commodities (gold, silver, WTI, Brent, copper, natural gas; spot and
 front-month futures) are addressed through one registry in `symbols.py`: one row per instrument,
-one column per provider, a `None` cell stating the boundary that provider declares. The per-provider
-copies (`_YAHOO_INDEX_ALIASES`, `TV_INDEX_SYMBOLS`, the index/commodity halves of Bloomberg's alias
-table, `INDEX_SYMBOLS`, `INDEX_TICKERS`) are derived from it or deleted; the dead `TV_INDEX_SYMBOLS`
-copy, never wired to a call site, was removed outright.
+one column per active provider, and a `None` cell stating the boundary that provider declares.
+Former per-provider copies are derived from it or deleted. Retired-provider address constants are
+not part of the registry.
 
 **Why:** the same knowledge lived in five tables across four files in three shapes. Adding copper
-meant editing every one; a stale spelling drifted silently. Worse, the dynamic search path is
-*wrong* exactly here: `WTI` resolves to `NYSE:WTI` (W&T Offshore, an equity), `GOLD` to
-`NYSE:GOLD`, `CL` to `NYSE:CL` (Colgate-Palmolive), and TradingView's search offers `TVC:USOIL`,
-which its own scanner cannot quote. A closed set of instruments whose names collide with real
-equities needs a table, and it needs exactly one.
+meant editing every one; a stale spelling drifted silently. Worse, an unconstrained dynamic search
+can be wrong exactly here: `WTI`, `GOLD` and `CL` collide with unrelated equity tickers, and the
+historical retired search offered symbols its own quote route could not serve. A closed set of
+instruments whose names collide with real equities needs a table, and it needs exactly one. Current
+resolution has no retired search, scanner or address column.
 
 **The registry is addressing, never scope.** A filled cell says which ticker to ask that provider
 for; every provider with a filled cell is still asked in parallel, and the fan-out is unchanged. A
@@ -726,8 +795,8 @@ waiting lives in `call()`, and a request body does not repeat it.
 **Why:** every provider built a fresh client per request, so every call paid a new TCP and TLS
 handshake. Measured against the live upstreams, that handshake was the largest single term in a warm
 response: a Yahoo chart request took 1324-2019 ms with a fresh client and 62-70 ms on a reused
-connection, TradingView's symbol search 5555 ms versus 80-284 ms, Yahoo's symbol search 5508 ms versus
-56-61 ms, and Bloomberg's page 325-725 ms versus 176 ms. The equivalent mistake on the pacing side
+connection, Yahoo's symbol search 5508 ms versus 56-61 ms, and Bloomberg's page 325-725 ms versus
+176 ms. The equivalent mistake on the pacing side
 was a second `wait_turn` inside the request body after `call` had already taken its turn, which cost
 a whole extra `min_interval` per request (measured: an extra 1000 ms on a Yahoo quote).
 
@@ -779,7 +848,7 @@ performs the work, everyone else awaits the same task, and the entry disappears 
 
 **Why:** a cache answers "have I done this already" and cannot answer "am I doing this right now", so
 two identical questions in the same instant both miss it and both go to the network. Measured before
-the module existed: 8 concurrent `resolve("AAPL", "TRADINGVIEW")` calls made 8 upstream searches, and
+the module existed, repeated concurrent symbol searches duplicated upstream work, and
 5 concurrent identical `stock_quote` calls made 5 Yahoo requests, serialised behind
 `max_inflight=1`, so cost grew linearly with the caller count. An agent asking for one quote and then
 for a batch in the same turn does exactly that.
@@ -804,10 +873,10 @@ upstream removals (`COMP.premarketProxyTicker` and `data.epv`) made every respon
 `degraded: true` and three warnings for as long as the process lived, which trains a reader to ignore
 the warning that matters.
 
-**Matching is exact on the key, at any depth.** The same field sits at different depths per endpoint
-(a scanner row is `data[0].d`, a StockAnalysis quote is `data.p`), so a depth-specific path per
-provider would be another thing to maintain and get wrong. The question the check answers is "is the
-field this parser reads still somewhere in the payload".
+**Matching is exact on the key, at any depth.** The same field can sit at different depths in Finviz
+and StockAnalysis JSON payloads, so a depth-specific path per provider would be another thing to
+maintain and get wrong. The question the check answers is "is the field this parser reads still
+somewhere in the payload".
 
 **Accepting a new baseline is a decision surface.** `tapebasis_health(accept_baseline=True)`
 re-records the current shape and clears drift, because the alternative was a verdict that could only
@@ -824,12 +893,10 @@ decided the change is fine".
 (`blocking_pool.py`, `TAPEBASIS_BLOCKING_THREADS`, default 4) created per event loop, not in the
 loop's default executor via `asyncio.to_thread`.
 
-**Why:** half the provider layer is blocking: TradingView's screener posts with `requests` and sleeps
-through its own backoff, its history path opens `urllib`, and the EGX, options and backtest services
-do the same. The default executor is shared with everything else that pool serves, twelve workers on
-an eight-core host, so a whole-market screen can occupy every one of them for seconds while a fast
-path that needs one thread queues behind it. The slow work is not more urgent for being slower; it is
-less urgent.
+**Why:** Finviz's native screen and several active page, options and local backtest paths are
+blocking. The default executor is shared with everything else that pool serves, so a slow screen can
+occupy workers for seconds while a fast path queues behind it. The slow work is not more urgent for
+being slower; it is less urgent. Retired socket and scanner paths do not consume this pool.
 
 **The limiter, not this number, controls the request rate.** The ceiling only bounds how many slow
 calls sit in flight at once, and it is deliberately smaller than the default executor's so a fan-out
@@ -903,23 +970,22 @@ check that never ran.
 
 ## 46. A provider that prints a time is a provider that can be dated
 
-**Decision:** the TradingView leg now asks its scanner for `update_time` and exposes it on the
-analysis payload (`update_time`, separate from the library's own `Analysis.time`). Finviz's compact
-`YYYYMMDD` index date is pinned at US/Eastern midnight, not UTC midnight.
+**Decision:** Finviz's compact `YYYYMMDD` index date is pinned at US/Eastern midnight, not UTC
+midnight. `technical_analysis` uses timestamps supplied by active Finviz and Yahoo observations; no
+retired scanner `update_time` or analysis `Analysis.time` is requested or presented as current.
 
-**Why:** `technical_analysis` had four `compare_values` calls with no print-time guards, because the
-TradingView payload carried no observation time to guard against. Its only time-ish field was
-`timestamp: "real-time"`, a static string. The scanner was already returning the print time; the
-wrapper simply never requested the column. Without it every cross-check had to either compare across
-sessions or drop the provider.
+**Why:** an earlier technical-analysis implementation lacked print-time guards because its retired
+payload supplied no usable observation time. That missing timestamp prevented reliable session
+comparison. Removing the route does not relax the surviving comparability rule: active observations
+must still establish compatible sessions and print times.
 
 The compact-date bug was the mirror image: Finviz renders `20261111`, and parsing that as UTC
 midnight lands on the previous ET date, so a current session was read as the prior one and its
 numbers were mixed with genuinely-current ones. A date without a zone is a market-calendar date, and
 the market is US/Eastern.
 
-**Consequence:** `technical_analysis` reports every price pair as `not_comparable` with the correct
-reason (different sessions, or 240 minutes past the window) instead of a false conflict, and
+**Consequence:** `technical_analysis` reports an incompatible price pair as `not_comparable` with the
+correct reason (different sessions, or 240 minutes past the window) instead of a false conflict, and
 `market_indices` rows are internally consistent.
 
 ---
@@ -936,8 +1002,8 @@ change percent from a row still on yesterday. Four numbers describing one observ
 each other.
 
 **A provider with no print time is still consulted last.** It cannot be shown to disagree with the
-winner's session, and TradingView's index rows carry no previous close at all, so excluding undated
-providers outright would blank a number another provider shaped from the same session.
+winner's session. The current `market_indices` calls are limited to Finviz and Yahoo; there is no
+retired index row or previous-close value to recover.
 
 **Consequence:** a row can read `previous_close: null` when the winning provider's session has no
 previous close to report, which is honest: borrowing the other session's number is the bug.
@@ -968,65 +1034,36 @@ is correct across the midnight roll that the wider window introduced.
 
 ## 49. The price is the session's live print, not the obvious field
 
-**Decision:** `tapebasis.sessions.live_print()` resolves, per provider, which number that provider
-would call the price right now, and which session it printed in. `stock_quote` and `stock_prices` serve
-that number and publish its `session`. The row's `change_percent` and `previous_close` come from the
-same session as the price, so the three numbers in a row describe one observation.
+**Decision:** `tapebasis.sessions.live_print()` resolves, per active provider, which number that
+provider calls the current price and which session printed it. `stock_quote` and `stock_prices` serve
+that number and publish its `session`. The row's `change_percent` and `previous_close` describe the
+same session.
 
-**Why:** the obvious price field goes stale the moment the regular session ends, and nothing in the
-response said so. Measured at 08:15 ET on a live pre-market session, `stock_prices("NVDA")` returned
-`price: 173.73`, `change_percent: +2.87` while the instrument was trading near 158.90, down 8.5 %.
-The provider readings in the same row showed it: TradingView 173.73, Finviz 158.9, Yahoo 173.73, SA
-173.73. The winner was TradingView's `close`, which is the regular feed's last trade and had stopped
-moving, while TradingView's own `premarket_close` column on the same row streamed 356.7 to 357.4 for
-AAPL.
+**Why:** an obvious regular-price field can go stale when the regular session ends. Historical
+pre-market measurements showed a frozen regular print beside Finviz's live price, motivating selection
+from each provider's evidenced live field rather than field position. The retired readings in that
+experiment are evidence for the generic rule, not a currently accessible feed.
 
-Each provider states the live print somewhere, just not where the plain field is:
+Each active provider states the live print somewhere, just not always in the regular field:
 
 | Provider | Stale field | Live field | Own label |
 | --- | --- | --- | --- |
-| TradingView scanner | `close` | `premarket_close` / `postmarket_close` | `current_session` |
 | Yahoo chart `meta` | `regularMarketPrice` | `fulldayPrice` | none, inferred from the clock |
 | StockAnalysis | `price` | `extended_hours.price` | `fms` (`pre` / `post`) |
 | Finviz quote page | none: `last_close` is already the live print | same | timestamp beside it |
 
 **A provider without a session field keeps its old value.** The swap happens only when the provider
 itself names a session other than `regular` and carries a number for it. A provider is never credited
-with a print it did not send, so a row from a feed that publishes no extended-hours surface is unchanged
-rather than invented.
+with a print it did not send. Retired session labels and update clocks are not requested, and no
+substitute field is inferred for them.
 
-**The scanner's `close` is not the previous close either.** TradingView computes `change` against the
-official previous close while its `close` column holds a stale last trade: measured 355.36 against an
-official 355.63 for AAPL. Using `close` as the pre-market baseline reported a move against a print that
-was never the close.
+**The session is read off the served print, not off a nominated leg.** A feed can state a session
+that lags behind another provider's winning print. Both quote tools therefore label the print they
+serve, and `price_field` names the provider field that supplied it. Different sessions remain
+`not_comparable` instead of being presented as provider disagreement.
 
-**Each print's baseline is recovered from that print's own change.** The scanner publishes a change
-beside every price column, and the number it divided by is exactly `price / (1 + change/100)`. The
-regular column's `close / (1 + change/100)` reaches the *prior* session's close, which is what a regular
-print is measured against; the extended columns' `premarket_close / (1 + premarket_change/100)` reach the
-last regular close, which is what an extended print is measured against. They are different reference
-sessions, so a branch must derive from its own change and never reuse another branch's baseline.
-Measured on a live pre-market session, the pre-market branch reproduced the official previous close
-exactly on every symbol probed, while reusing the regular branch's derivation was off by the whole of
-the regular move.
-
-**`update_time` is a refresh heartbeat, not a print time.** It was observed advancing while `close`
-stayed frozen at the same value, and for NVDA it carried 20:00 ET from the previous evening. It dates
-the row's refresh, so it is used as the timestamp of a scanner-sourced print only because it is the
-only clock that feed offers, and it is not used to make a stale value win a freshness race.
-
-**The session is read off the served print, not off a nominated leg.** A feed can state a session that
-describes where *it* is, while lagging behind the print that wins. Measured at 09:42 ET: the scanner
-said `pre_market` because its feed is 15 minutes delayed (`delayed_streaming_900`), and the winning print
-was a regular-session one. Labelling from the scanner made `stock_quote` report `pre_market` while
-`stock_prices` reported `regular` for the same symbol at the same moment. Both now label the print they
-serve, so the two tools cannot disagree, and `price_field` names the provider field that print was read
-from.
-
-**Consequence:** `stock_prices` and `stock_quote` return the print the market is actually trading on,
-label its session, and a row can no longer imply a day change that contradicts its own
-`change_percent`. The measured NVDA row afterwards read price 159.04, `session: pre_market`,
-change -8.46 %, previous close 173.73, and the implied change matched the reported change exactly.
+**Consequence:** `stock_prices` and `stock_quote` return a current evidenced print where an active
+provider supplies one, label its session, and keep its baseline and change internally consistent.
 
 ---
 
@@ -1037,8 +1074,8 @@ becomes the row's `previous_close`. It is not borrowed from whichever provider h
 of a previous close.
 
 **Why:** the previous close and the price were resolved independently, so a row could pair today's
-pre-market price with a close two sessions old. Measured before the fix: price 355.36 from TradingView
-and `previous_close` 348.51 from Yahoo. Those two imply +1.97 %, while the `change_percent` beside them
+pre-market price with a close two sessions old. A historical measurement before the fix paired a
+retired-provider price of 355.36 with Yahoo's `previous_close` 348.51. Those two imply +1.97 %, while the `change_percent` beside them
 read -0.076 %. The row was internally inconsistent, and the number an agent would compute from it was
 reported by no provider at all.
 
@@ -1056,52 +1093,42 @@ session the row belongs to.
 
 ## 51. Overnight is an independently read session, not a chart inference
 
-**Decision:** `stock_extended_hours` asks TradingView's `BOATS:` quote socket and Yahoo's
-`/v7/finance/quote` endpoint with `overnightPrice=true` for separate Blue Ocean ATS observations.
-`overnight` and `overnight_source` select the newest eligible print; `overnight_readings` retains every
-provider block, `overnight_comparison` contains the pairwise verdict, and `overnight_errors` preserves
-endpoint failures. Those failures also append to the envelope's `errors` without replacing primary
-quote-fetch failures. Neither provider's regular, pre/post or primary price is an overnight fallback.
+**Decision:** `stock_extended_hours` asks only Yahoo's `/v7/finance/quote` endpoint with
+`overnightPrice=true` for its Blue Ocean ATS observation. `overnight` and `overnight_source` retain
+that provider identity, and `overnight_readings` contains the actual reading. Its separate endpoint
+failure remains visible in `overnight_errors` and the envelope's `errors` without replacing primary
+quote-fetch failures. No retired quote socket supplies a second overnight reading, and no alternative
+socket or scraping route is substituted.
 
 **Why:** Blue Ocean trades 20:00-04:00 ET, a real session with real prints. Yahoo's 1-minute chart does
 not cover that window, but its quote header publishes `overnightMarketPrice`, `overnightMarketChange`,
 `overnightMarketChangePercent` and `overnightMarketTime`. Yahoo's `regularMarketPrice` is the published
 overnight change reference; regular previous close, `fulldayPrice` and post-market price are not
-substitutes. The same header supplies no overnight volume, so that field stays null. TradingView's
-scanner has no BOATS row, while its quote socket supplies the venue's price, print time, volume,
-exchange and feed mode. Live NVDA observations on 2026-11-13 were 166.52 at 08:59:48 UTC through Yahoo
-and 166.58 at 08:59:59 UTC through TradingView.
+substitutes. The same header supplies no overnight volume, so that field stays null.
 
-**The price and normalized day change use Yahoo's explicit reference.** TradingView's BOATS `ch` and
-`chp` describe its venue baseline and can point in the opposite direction from Yahoo's
-`overnightMarketChangePercent` even when the dollar prices match. Preserve them as `reported_change`
-and `reported_change_percent`. On the same evidenced overnight occurrence, calculate every block's
-`change` and `change_percent` from Yahoo's `reference_close`, and name that fact in `change_reference`.
-Never substitute regular previous close, `fulldayPrice` or post-market price. Without a valid Yahoo
-reference and matching occurrence, the normalized change and reference remain null.
+**The price and normalized day change use Yahoo's explicit reference.** On a valid Yahoo observation,
+calculate `change` and `change_percent` from its `reference_close`, and name that fact in
+`change_reference`. Preserve the provider's reported changes separately rather than silently replacing
+them. Never substitute regular previous close, `fulldayPrice` or post-market price. Without a valid
+Yahoo reference, normalized change and reference stay null. This rule now describes only Yahoo's own
+reading; it does not imply cross-provider overnight corroboration.
 
 **Comparison has a calendar boundary.** A common `overnight` label is insufficient because the session
-crosses midnight. Each print's 20:00 ET occurrence is calculated, retained as
-`session_window_start_utc`, and compared only with the other provider's same occurrence. Two unknown
-window starts are not a matching occurrence. Usable print times and the ordinary price-time skew limit
-are still required. Agreement between two readers of BOATS is not represented as independent
-market-venue evidence. Print timestamps retain seconds in `as_of_utc`.
+crosses midnight. Each print's 20:00 ET occurrence is calculated and retained as
+`session_window_start_utc`. A normal one-reading result has no corroboration verdict, rather than a
+synthetic agreement. Print timestamps retain seconds in `as_of_utc`.
 
-**Closed-venue evidence stays dated rather than becoming live.** At and after 04:00 ET, a last BOATS
+**Closed-venue evidence stays dated rather than becoming live.** At and after 04:00 ET, Yahoo's last
 print is preserved with `is_current: false`; `overnight_is_current` is false and that print cannot
-replace a pre-market print. TradingView's `out_of_session` and `update_mode: "streaming"` labels alone
-do not establish an open venue. A current print must lie between the current occurrence's start and the
+replace a pre-market print. A current print must lie between the current occurrence's start and the
 response clock, so an old evening print cannot masquerade as the following morning's overnight print.
 
-**Socket deltas are not replacement snapshots.** Each `qsd.v` dictionary is merged onto earlier fields,
-so a later volume- or timestamp-only packet cannot erase the price. A quiet empty response and a
-price-less result are not cached. Receive deadlines distinguish the websocket timeout class from a
-transport failure, and limiter exhaustion remains a typed rate-limit error rather than an unexplained
-`overnight: null`.
+**A missing print is not a fabricated fallback.** Endpoint errors, typed no-data results and a closed
+venue remain distinct. The ordinary Finviz, Yahoo and StockAnalysis pre/post paths continue
+independently of this Yahoo-only overnight addition.
 
-**Consequence:** consumers can identify the selected provider, read every raw observation, distinguish
-no print from an attempted endpoint failure, and avoid mistaking the last overnight trade for live
-premarket activity.
+**Consequence:** consumers can identify the sole overnight provider, distinguish no print from an
+attempted endpoint failure, and avoid mistaking the last overnight trade for live premarket activity.
 
 ---
 
@@ -1193,11 +1220,10 @@ verdict was reached.
 
 `stock_extended_hours` selects the active or latest evidenced pre/post window rather than preferring
 whichever session happens to contain a price. Different named windows and undated reads in a shared
-window are not judged. An undated print affects only its own pairs. In particular, TradingView's
-regular `update_time` cannot date a separate extended print, so that print stays undated while its
-Yahoo and StockAnalysis `as_of_utc`/`price_timestamp` values can establish their own agreement.
-StockAnalysis's own pre/post label remains useful evidence even without a timestamp, but an undated
-pair cannot agree. Yahoo candle times are seconds-preserving, UTC-aware ISO so this evidence reaches
+window are not judged. An undated print affects only its own pairs. Yahoo and StockAnalysis
+`as_of_utc` / `price_timestamp` values establish their own pair evidence; an unrelated regular
+quote clock does not date another extended print. StockAnalysis's own pre/post label remains useful
+evidence even without a timestamp, but an undated pair cannot agree. Yahoo candle times are seconds-preserving, UTC-aware ISO so this evidence reaches
 the existing timestamp parser rather than being discarded by text formatting.
 
 Each `after_hours_readings` entry carries its own print, session, timestamp, normalized `as_of_utc`,
@@ -1221,37 +1247,35 @@ request never asked.
 
 `stock_prices` records a provider's per-symbol exceptions instead of reducing them to message strings
 or converting an entirely empty result to `NOT_ATTEMPTED`. Each row exposes `misses` and `errors`,
-with `provider`, `symbol`, the retained exception `code` and `message`. Missing TradingView/Finviz
-batch keys become `NO_DATA`, as does a returned payload with no usable price. The envelope
+with `provider`, `symbol`, the retained exception `code` and `message`. A requested Finviz batch
+row with no usable price becomes `NO_DATA`. The envelope
 aggregates those same symbol-tagged errors. `agrees` is `null` when neither price nor change percent
 reached a verdict, and envelope coverage, comparisons and notice are built from the row verdicts.
 Coverage belongs to each provider-symbol request, not a union of provider names: a complete `ALL`
 row does not overwrite an attempted miss for another symbol. A Bloomberg budget cutoff is never a
 request, so that symbol is absent from its ask set and has no Bloomberg error.
 
-`technical_analysis` passes the resolved TradingView identity to the upstream analysis rather than a
-bare ticker with an assumed exchange. A resolved venue wins, then an explicit exchange prefix, then
-the caller's exchange argument.
+`technical_analysis` resolves Finviz and Yahoo independently. Its legacy exchange and timeframe
+arguments are echoed, not used for retired upstream analysis. It returns their independent price
+observations with the retired indicator analysis explicitly unavailable, not substituted.
 
 **Why:** dropping these distinctions hid provider misses, discarded actionable error codes and could
 claim `ALL` while listing failed legs or claiming agreement without a judged pair. Finviz's
-last-reported earnings timestamp is likewise not evidence of an upcoming event, so only TradingView
-or Yahoo can populate `next_earnings_date`. `finviz_filters` remains an explicit filter over the
-TradingView-selected screener universe rather than an ignored argument or an independent ranking.
+last-reported earnings timestamp is likewise not evidence of an upcoming event, so only Yahoo can
+populate `next_earnings_date`. Finviz screening keeps its native US filters and ranking; no retired
+universe selection or ignored filter argument remains.
 
 ---
 
 ## 58. Overnight belongs in `stock_extended_hours` until a separate quote expansion
 
-**Decision:** the two metadata fixes above do not add an overnight capability to `stock_quote`.
-Carrying overnight there requires new TradingView and Yahoo upstream requests, explicit failure and
-coverage semantics, and its own contract tests. It remains separate follow-up work, not an implied
-part of the timestamp or reference-baseline repair.
+**Decision:** session metadata fixes do not add an overnight capability to `stock_quote`. Overnight
+remains in `stock_extended_hours`, where Yahoo's separate quote-header request has explicit failure
+and coverage semantics and its own contract tests. No retired socket is introduced into either tool.
 
-**Why:** silently widening `stock_quote` during this repair would increase request cost and failure
-surface for every quote, including instruments with no Blue Ocean session. The current contract
-therefore remains explicit: use `stock_extended_hours` for the BOATS price, its other reading,
-normalized change and closed-session status.
+**Why:** silently widening `stock_quote` would increase request cost and failure surface for every
+quote, including instruments with no Blue Ocean session. Use `stock_extended_hours` for Yahoo's
+Blue Ocean price, normalized change and closed-session status. It is single-source for this window.
 
 **Consequence:** `is_current: false` after 04:00 ET remains an ordinary closed-overnight observation,
 not an outage. The premarket reading and its comparison stay available independently.
@@ -1469,40 +1493,35 @@ contract. The rejected `v1.1.0` tag therefore remains a documented, unpublished 
 
 ## 62. Analyst counts retain their provider and population
 
-**Decision:** `stock_quote` exposes provider-specific `analyst_targets` outside `data`, and compares
-only the shared `price_target_average`. TradingView's count of analysts offering one-year targets and
-its count of analysts rating the stock in the past three months are separate fields. Finviz's visible
-`AnalystRatings` island supplies a distinct visible-firm count together with its rating rows, an
+**Decision:** `stock_quote` exposes provider-specific `analyst_targets` outside the ordinary
+comparison population. Finviz and Investing retain separate target observations and populations;
+there is no shared analyst-target agreement verdict. Finviz's visible
+`AnalystRatings` island supplies its distinct visible-firm count together with rating rows, an
 `includes_previous_ratings` marker and its date. These are different populations and never form an
 agreement verdict or a combined count. Finviz's count does not claim to measure the contributors to
 its average target.
 
-**Why:** reading only Finviz's snapshot drops its analyst block because `Target Price` and `Recom` are
-the only analyst snapshot fields. Reading only TradingView's scanner omits the target-estimate count:
-the scanner returns null for `price_target_estimates_num`, while the forecast page publishes it. Live
-AAPL reads on 17 November 2026 produced 16 distinct Finviz firms in 20 visible rating rows, 39
-TradingView target-estimate contributors and 50 TradingView rating contributors. Neither Finviz's
-firm count nor TradingView's rating count can substitute for its target-estimate population.
+No retired target-estimate or rating population is recovered. That earlier scanner/page evidence is
+historical only. The active quote preserves Finviz's visible `AnalystRatings` rows and Investing's
+separately observed forecast population. Different denominators do not become a recommendation total
+merely because label numbers look similar. No target-estimate, rating bucket or analyst count is
+recovered through retired access.
 
-The displayed average of 348.52 in Finviz and 348.519916 in TradingView is compared at 0.1 % tolerance,
-which accommodates Finviz's rounding. Agreement of these web properties is not proof of independent
-analyst or editorial coverage.
-
-**Consequence:** Finviz's derivation is auditable rather than an unexplained integer. TradingView's two
-population definitions remain visible at the point of use. Its forecast page is an auxiliary request,
-not another primary quote provider: a failure adds an `analyst_forecasts` capability error without
-changing `data_provider` or primary provider coverage, and no other provider's count replaces the
-missing one. The independently selected price target in `data` still has one source per decision 36.
+**Consequence:** Finviz's derivation remains auditable, Investing's observations remain separate,
+and retired provider-prefixed compatibility fields stay null. A missing target count is null, real
+zero Finviz buckets stay zero, and no active observation is relabelled as the retired population.
+That absence creates no auxiliary request error, requested scope or change to primary quote
+coverage. A surviving price target has one exact source under decision 36; no average is compared
+against a nonexistent retired reading. `combined_analysis` exposes an empty analyst object and its
+own retirement reasons rather than those quote-level provider observations.
 
 ---
 
 ## 65. Analyst distributions retain their observed fields and rows
 
-**Decision:** TradingView target bounds and rating buckets come from its scanner, while its target
-estimate count still comes from forecast-page SSR. Strong Buy / Buy / Hold / Sell / Strong Sell map in
-order to `recommendation_buy`, `recommendation_over`, `recommendation_hold`, `recommendation_under`
-and `recommendation_sell`. The provider block names the scanner as `source` and the auxiliary page as
-`forecast_source`.
+**Current scope:** retired scanner bounds, rating buckets and forecast-page counts remain null; no
+legacy scanner or page request is made and no replacement target population is synthesized. The
+Finviz and Investing rules below describe only their surviving direct observations.
 
 Finviz's Buy / Hold / Sell distribution classifies visible rating rows, not distinct firms or all
 analysts. The final label after an arrow or older rating-only `to` separator is used. Recognized exact
@@ -1517,11 +1536,10 @@ A row's parsed before/after labels and targets sit beside its preserved original
 remains null when an input is absent, invalid or nonpositive, or the result is non-finite. No other
 provider supplies the reference price.
 
-**Why:** live NVDA scanner data exposed price bounds of 130.00 and 710.29 and buckets of 50, 6, 15, 0
-and 1, matching the page's Strong Buy through Strong Sell display when the actual `over` and `under`
-fields were queried. Querying only `buy`, `hold` and `sell` would mislabel that display. The
-`price_target_estimates_num` scanner field was null while forecast SSR supplied 58, so no distribution
-count can replace it.
+**Why retired observations are not reused:** historical NVDA scanner bounds, rating buckets and
+forecast-page counts exposed the differences between target-estimate and rating populations. Those
+retired surfaces now supply nothing. The lesson remains to keep Finviz and Investing populations
+separate, not to request or reproduce those former fields.
 
 Finviz's SSR retains richer transitions than its summary. Its frontend extracts the newest target for
 upside, and a CLSA row carried `High Conviction Outperform → Outperform` with `$425 → $255`. Reusing an
@@ -1530,22 +1548,23 @@ frontend also has broad negative / positive phrase dictionaries and defaults oth
 The server retains that useful dictionary evidence but makes unfamiliar labels explicit rather than
 calling them a known consensus category.
 
-**Consequence:** consumers can audit which surface and population supplied every number, distinguish
-visible-row distributions from firm and forecast populations, and reproduce each Finviz upside without
-a price substitution. An auxiliary forecast failure removes only its estimate count and URL; scanner
-range and distribution survive. These richer observations still do not prove cross-provider agreement,
-a shared analyst denominator or editorial consensus.
+**Consequence:** consumers can audit which active surface and population supplied every number,
+distinguish Finviz visible-row distributions from Investing's forecast observations, and reproduce
+each Finviz upside without a price substitution. An active auxiliary failure belongs only to its own
+provider. No retired scanner range, distribution or forecast count survives. Richer observations do
+not prove cross-provider agreement, a shared analyst denominator or editorial consensus.
 
-Provider-prefixed `data` summaries expose those counts without requiring consumers to walk source
-rows or know institution or analyst names. `tradingview_rating_summary` supplies the three-month
-analyst-rating total and all five scanner classes. `finviz_rating_summary` supplies the visible-row
-total with Buy, Hold, Sell, No Rating and Unclassified counts, plus scalar Buy/Hold/Sell fields.
+Provider-prefixed `data` summaries expose those active counts without requiring consumers to walk
+source rows or know institution or analyst names. `tradingview_rating_summary` and related retired
+compatibility fields remain null. `finviz_rating_summary` supplies the visible-row total with Buy,
+Hold, Sell, No Rating and Unclassified counts, plus scalar Buy/Hold/Sell fields.
 Its `label_counts` retains exact values such as Overweight, In-line and Mkt Perform, and
 `unlabeled_row_count` retains blank last labels. Both map and sum invariants are testable without
 institution or analyst identity. Existing detail blocks stay intact. A Finviz total remains visible
-actions including previous or
-repeated actions, not a firm count. `combined_analysis.data` reuses the same neutral summary builder
-and single-source TradingView provenance; no recommendation total combines providers.
+actions including previous or repeated actions, not a firm count. `combined_analysis` does not
+manufacture the retired analyst summary or attach retired provenance to Finviz's independent data.
+Its analyst object and named capability reasons document the absent feature without an error or
+added requested-provider scope. No recommendation total combines providers.
 
 ---
 
@@ -1573,7 +1592,8 @@ A separately published ETF `keyStatistics.prevClose` is the only admitted Invest
 **Provider-only data cannot broaden comparison silently.** Investing supplies `market_cap` and
 `pe_ratio` getters, but market cap is structurally `not_comparable` because providers can use
 different share-count bases and as-of dates; P/E keeps its ordinary comparison. The average analyst
-target comparison remains TradingView/Finviz-only. Investing's forecast population, Buy/Hold/Sell
+observation remains provider-labelled even where Finviz and Investing publish a comparable number;
+their target populations, forecast counts and rating summaries are not combined. Investing's forecast population, Buy/Hold/Sell
 buckets and daily technical model stay in `investing_analyst`, prefixed count/summary fields and
 `investing_technical_1d`, never combined with other analyst populations or presented as Tapebasis
 `technical_analysis`.

@@ -94,134 +94,149 @@ def test_a_naive_instant_is_read_as_utc():
 # ── live_print: the regular branch ───────────────────────────────────────────
 
 
-def test_regular_price_is_labelled_regular_and_keeps_its_own_change():
-    """``close`` is a regular-session print, whatever the clock now says."""
+def test_yahoo_regular_block_keeps_its_own_print_and_baseline():
+    """The regular block remains distinct from a newer extended-session print."""
+    premarket_change = (523.45 - 521.12) / 521.12 * 100
     live = live_print(
-        "TRADINGVIEW",
+        "YAHOO",
         {
-            "close": 355.36,
-            "change": -0.0759,
-            "premarket_close": 357.9,
-            "premarket_change": 0.638,
-            "current_session": "market",
-            "update_time": 1794493485,
+            "regular": {
+                "price": 521.12,
+                "change_vs_previous_close_pct": -2.257,
+                "reference_close": 533.16,
+                "as_of_utc": "2026-11-12T21:00:00+00:00",
+            },
+            "pre_market": {
+                "price": 523.45,
+                "change_vs_previous_close_pct": premarket_change,
+                "reference_close": 521.12,
+                "as_of_utc": "2026-11-13T09:00:00+00:00",
+            },
         },
     )
-    assert live["price"] == pytest.approx(355.36)
-    assert live["session"] == REGULAR
-    assert live["field"] == "close"
-    assert live["change_percent"] == pytest.approx(-0.0759)
+    assert live["price"] == pytest.approx(523.45)
+    assert live["session"] == PRE_MARKET
+    assert live["field"] == "pre_market.price"
+    assert live["reference_close"] == pytest.approx(521.12)
+    assert live["change_percent"] == pytest.approx(premarket_change)
+    implied = (live["price"] - live["reference_close"]) / live["reference_close"] * 100
+    assert implied == pytest.approx(live["change_percent"], abs=1e-9)
 
 
 # ── live_print: the extended branch ──────────────────────────────────────────
 
 
 def test_premarket_print_replaces_the_stale_regular_close():
-    """When the scanner says pre-market, that session's print is the price."""
+    """Yahoo's newest named block replaces its stale regular-session reading."""
     live = live_print(
-        "TRADINGVIEW",
+        "YAHOO",
         {
-            "close": 355.36,
-            "change": -0.0759,
-            "premarket_close": 357.9,
-            "premarket_change": 0.638,
-            "current_session": "pre_market",
-            "update_time": 1794493485,
+            "price": 355.36,
+            "change_pct": -0.0759,
+            "previous_close": 348.51,
+            "market_time": 1794493485,
+            "pre_market": {
+                "price": 357.9,
+                "change_vs_previous_close_pct": 0.638,
+                "reference_close": 355.36,
+                "as_of_utc": "2026-11-13T09:00:00+00:00",
+            },
         },
     )
     assert live["price"] == pytest.approx(357.9)
     assert live["session"] == PRE_MARKET
-    assert live["field"] == "premarket_close"
-    # The scanner's own stated change, not one recomputed from the stale close.
+    assert live["field"] == "pre_market.price"
+    assert live["timestamp"] == parse_market_timestamp("2026-11-13T09:00:00+00:00")
+    # The extended print's own stated change, not one inferred from another block.
+    assert live["reference_close"] == pytest.approx(355.36)
     assert live["change_percent"] == pytest.approx(0.638)
 
 
-def test_postmarket_print_is_used_when_the_scanner_names_it():
+def test_postmarket_print_is_used_when_the_active_provider_names_it():
     live = live_print(
-        "TRADINGVIEW",
+        "YAHOO",
         {
-            "close": 355.36,
-            "change": -0.0759,
-            "postmarket_close": 354.1,
-            "postmarket_change": -0.354,
-            "current_session": "post_market",
+            "price": 355.36,
+            "change_pct": -0.0759,
+            "post_market": {
+                "price": 354.1,
+                "change_vs_previous_close_pct": -0.354,
+                "reference_close": 355.36,
+                "as_of_utc": "2026-11-13T01:00:00+00:00",
+            },
         },
     )
     assert live["price"] == pytest.approx(354.1)
     assert live["session"] == POST_MARKET
-    assert live["field"] == "postmarket_close"
+    assert live["field"] == "post_market.price"
+    assert live["reference_close"] == pytest.approx(355.36)
+    assert live["change_percent"] == pytest.approx(-0.354)
 
 
-def test_a_named_session_without_that_session_print_keeps_the_regular_value():
-    """The scanner saying "pre_market" is not permission to invent a print."""
+def test_stockanalysis_regular_fallback_does_not_invent_an_extended_print():
+    """A named session without its extended block keeps the regular reading."""
     live = live_print(
-        "TRADINGVIEW",
-        {"close": 355.36, "change": -0.0759, "current_session": "pre_market"},
+        "SA",
+        {
+            "price": 355.36,
+            "change_percent": -0.0759,
+            "previous_close": 348.51,
+            # 21:00 UTC is 16:00 ET, so an undated extended price must not make
+            # the fallback inherit that regular print's post-market timestamp.
+            "price_timestamp": "2026-11-12T20:59:00+00:00",
+            "has_extended_hours": False,
+            "extended_hours": {"session": "Pre-market", "price": None},
+        },
     )
     assert live["price"] == pytest.approx(355.36)
     assert live["session"] == REGULAR
-    assert live["field"] == "close"
+    assert live["field"] == "price"
+    assert live["reference_close"] == pytest.approx(348.51)
 
 
-# ── the baseline each branch is measured against ─────────────────────────────
+def test_investing_regular_fallback_keeps_price_and_print_time_together():
+    live = live_print(
+        "INVESTING",
+        {
+            "price": 355.36,
+            "change_percent": -0.0759,
+            "previous_close": 348.51,
+            "price_timestamp": "2026-11-12T20:59:00+00:00",
+            "extended_kind": "premarket",
+            "extended_hours": {"price": None, "price_timestamp": None},
+        },
+    )
+    assert live["price"] == pytest.approx(355.36)
+    assert live["session"] == REGULAR
+    assert live["field"] == "instrument.price.last"
+    assert live["timestamp"] == parse_market_timestamp("2026-11-12T20:59:00+00:00")
+    assert live["reference_close"] == pytest.approx(348.51)
 
 
-def test_each_branch_recovers_the_baseline_its_own_change_was_computed_against():
-    """The regular and extended prints reference different sessions.
-
-    This is the rule that is easy to collapse: a regular print is measured
-    against the prior session's close, an extended print against the last regular
-    close. Reusing one branch's baseline for the other reports a day change
-    against a close that belongs to a different session, which is what pairing a
-    pre-market price with a two-sessions-old close looked like.
-    """
+def test_stockanalysis_extended_baseline_differs_from_regular_baseline():
+    """An extended block measures against the regular close, not its own prior close."""
     payload = {
-        "close": 521.12,
-        "change": -2.257,
-        "premarket_close": 523.45,
-        "premarket_change": 0.446,
-        "current_session": "pre_market",
+        "price": 521.12,
+        "change_percent": -2.257,
+        "previous_close": 533.16,
+        "price_timestamp": "2026-11-12T21:00:00+00:00",
+        "has_extended_hours": True,
+        "extended_hours": {
+            "price": 523.45,
+            "session": "Pre-market",
+            "previous_close": 521.12,
+            "change_percent": 0.446,
+            "price_timestamp": "2026-11-13T09:00:00+00:00",
+        },
     }
-    live = live_print("TRADINGVIEW", payload)
-    # The extended print's baseline: the last regular close.
-    assert live["reference_close"] == pytest.approx(
-        523.45 / (1 + 0.446 / 100), rel=1e-9
-    )
-    # And it is *not* the regular branch's baseline, which reaches back one
-    # session further.
-    regular = live_print("TRADINGVIEW", {**payload, "current_session": "market"})
-    assert regular["reference_close"] == pytest.approx(
-        521.12 / (1 - 2.257 / 100), rel=1e-9
-    )
+    live = live_print("SA", payload)
+    regular = live_print("SA", {**payload, "has_extended_hours": False})
+    assert live["reference_close"] == pytest.approx(521.12)
+    assert regular["reference_close"] == pytest.approx(533.16)
     assert live["reference_close"] != pytest.approx(regular["reference_close"])
 
 
-def test_the_recovered_baseline_reproduces_the_providers_change():
-    """The row is self-consistent: price and baseline imply the stated change."""
-    live = live_print(
-        "TRADINGVIEW",
-        {
-            "close": 355.36,
-            "change": -0.0759,
-            "premarket_close": 357.9,
-            "premarket_change": 0.638,
-            "current_session": "pre_market",
-        },
-    )
-    implied = (live["price"] - live["reference_close"]) / live["reference_close"] * 100
-    assert implied == pytest.approx(live["change_percent"], abs=1e-9)
-
-
-def test_a_total_loss_has_no_recoverable_baseline():
-    """A -100 % change cannot be divided back into a price."""
-    live = live_print(
-        "TRADINGVIEW",
-        {"close": 10.0, "change": -100.0, "current_session": "market"},
-    )
-    assert live["reference_close"] is None
-
-
-# ── the other providers ──────────────────────────────────────────────────────
+# ── active provider print selection ──────────────────────────────────────────
 
 
 def test_finviz_last_close_is_already_the_live_print():

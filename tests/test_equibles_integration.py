@@ -25,7 +25,8 @@ def _resolution(symbol: str = "AAPL") -> dict:
         "query": symbol,
         "ticker": symbol,
         "TRADINGVIEW": Resolution(
-            query=symbol, provider="TRADINGVIEW", symbol=f"NASDAQ:{symbol}"
+            query=symbol, provider="TRADINGVIEW", method="disabled",
+            note="TradingView access is disabled by policy",
         ),
         "FINVIZ": Resolution(query=symbol, provider="FINVIZ", symbol=symbol),
         "YAHOO": Resolution(query=symbol, provider="YAHOO", symbol=symbol),
@@ -37,20 +38,28 @@ def _resolution(symbol: str = "AAPL") -> dict:
 
 @pytest.fixture
 def earnings_legs(monkeypatch):
-    """Fake the three ordinary earnings legs and freeze symbol resolution."""
+    """Fake active earnings legs and freeze symbol resolution without TV access."""
     from tapebasis import fv_access, tv_access, yh_access
 
     async def fake_symbols(symbol):
         return _resolution(symbol)
 
-    async def tv_earnings(_symbol):
-        return {"earnings_release_next_date": 1793664000, "earnings_release_date": None}
-
     async def yahoo_quote(_symbol):
         return {"earnings_timestamp": None}
 
+    async def retired(*_args, **_kwargs):
+        raise AssertionError("earnings must not call retired TradingView access")
+
+    real_ask = tools_market.ask
+
+    async def scoped_ask(tv_fn=None, *args, **kwargs):
+        """Reject a disabled earnings plan before delegating the real fan-out."""
+        assert tv_fn is None
+        return await real_ask(tv_fn, *args, **kwargs)
+
     monkeypatch.setattr(tools_market, "_symbols_for", fake_symbols)
-    monkeypatch.setattr(tv_access, "earnings", tv_earnings)
+    monkeypatch.setattr(tools_market, "ask", scoped_ask)
+    monkeypatch.setattr(tv_access, "earnings", retired)
     monkeypatch.setattr(yh_access, "quote", yahoo_quote)
     return fv_access
 
@@ -186,8 +195,17 @@ async def test_keyless_earnings_never_calls_equibles(earnings_legs, monkeypatch)
     result = await tools_market.stock_earnings("AAPL")
 
     assert called is False
-    assert result["providers_answered"] == ["TRADINGVIEW", "FINVIZ", "YAHOO"]
+    assert result["providers_answered"] == ["FINVIZ", "YAHOO"]
     assert result["data_provider"] == "ALL"
+    assert "TRADINGVIEW" not in result["sources"]
+    assert result["data"]["next_earnings_date"] is None
+    assert result["data"]["tradingview_last_earnings"] is None
+    assert result["data"]["tradingview_next_earnings"] is None
+    assert all("tradingview_" not in field for field in result["fields"])
+    assert all(
+        "TRADINGVIEW" not in row.get("values", {})
+        for row in result["comparisons"]
+    )
     assert all(error["provider"] != "EQUIBLES" for error in result["errors"])
     assert result["data"]["eps_estimate_analyst_counts"] == {}
     assert "EQUIBLES" not in result["sources"]
@@ -215,7 +233,9 @@ async def test_configured_earnings_keeps_consensus_out_of_unproven_rows(
     monkeypatch.setattr(earnings_legs, "earnings", fv_earnings)
     result = await tools_market.stock_earnings("AAPL")
 
-    assert "EQUIBLES" in result["providers_answered"]
+    assert result["providers_answered"] == ["FINVIZ", "YAHOO", "EQUIBLES"]
+    assert result["data_provider"] == "ALL"
+    assert "TRADINGVIEW" not in result["sources"]
     assert result["data"]["eps_estimate_analyst_counts"] == {}
     assert result["data"]["declined_comparisons"] == [
         {

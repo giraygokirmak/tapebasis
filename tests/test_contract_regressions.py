@@ -11,11 +11,13 @@ from jsonschema import Draft202012Validator
 from tapebasis import (
     bb_access,
     blocking_pool,
+    marketaux_service,
     news,
     server,
     tools_bloomberg,
     tools_equibles_families as families,
     tools_market,
+    tools_tradingview,
     tv_access,
     yh_access,
 )
@@ -99,50 +101,78 @@ async def test_bloomberg_limited_queue_fails_fast_other_providers_wait():
 
 
 @pytest.mark.asyncio
-async def test_technical_error_keeps_details_and_empty_payload_is_no_data(monkeypatch):
-    """Preserve provider error structure and reject an empty successful body."""
-    async def immediate(function, *args, **kwargs):
-        return function(*args, **kwargs)
+@pytest.mark.parametrize("capability", [
+    tools_tradingview.crypto_top_movers,
+    tools_tradingview.crypto_bollinger_scan,
+    tools_tradingview.crypto_volume_breakout,
+    tools_tradingview.crypto_multi_timeframe,
+    tools_tradingview.crypto_multi_agent,
+    tools_tradingview.futures_market_overview,
+    tools_tradingview.futures_top_movers,
+    tools_tradingview.futures_watchlist,
+    tools_tradingview.egx_market_overview,
+])
+async def test_retired_scanner_handlers_are_disabled_without_network(monkeypatch, capability):
+    """Retired scanner handlers return NOT_ATTEMPTED and never open a socket."""
+    import socket
 
-    monkeypatch.setattr(blocking_pool, "run", immediate)
-    monkeypatch.setattr(tv_access.screener_service, "analyze_coin", lambda *_a, **_k: {
-        "error": {
-            "code": "SYMBOL_NOT_FOUND", "message": "unknown", "retryable": False,
-            "symbol": "THYAO.IS", "exchange": "BIST", "listed_on": [],
-        },
-    })
-    with pytest.raises(ProviderError) as rejected:
-        await tv_access.technical_analysis("THYAO.IS")
-    assert rejected.value.to_dict() == {
-        "provider": "TRADINGVIEW", "code": "SYMBOL_NOT_FOUND", "message": "unknown",
-        "detail": {
-            "retryable": False, "symbol": "THYAO.IS", "exchange": "BIST", "listed_on": [],
-        },
+    def refuse_socket(*_args, **_kwargs):
+        raise AssertionError("disabled TradingView handler attempted network I/O")
+
+    monkeypatch.setattr(socket, "create_connection", refuse_socket)
+    monkeypatch.setattr(socket.socket, "connect", refuse_socket)
+    result = await capability("BTCUSD") if capability in {
+        tools_tradingview.crypto_multi_timeframe,
+        tools_tradingview.crypto_multi_agent,
+    } else await capability()
+
+    assert result["data"] is None
+    assert result["data_provider"] == "NONE"
+    assert result["providers_answered"] == []
+    assert result["availability"] == "DISABLED"
+    assert result["tradingview"] == {
+        "status": "DISABLED",
+        "provider": "TRADINGVIEW",
+        "attempted": False,
+        "code": "NOT_ATTEMPTED",
+        "reason": tv_access.DISABLED_PROVIDERS["TRADINGVIEW"],
     }
-    monkeypatch.setattr(tv_access.screener_service, "analyze_coin", lambda *_a, **_k: {})
-    with pytest.raises(NoDataError):
-        await tv_access.technical_analysis("THYAO")
-    monkeypatch.setattr(tv_access.screener_service, "analyze_coin", lambda *_a, **_k: "oops")
-    with pytest.raises(ProviderError) as drift:
-        await tv_access.technical_analysis("THYAO")
-    assert drift.value.code == "SCHEMA_DRIFT"
+    assert result["capability"] == capability.__name__
+    # Disabled local status is not a provider failure or active call scope.
+    assert result["errors"] == []
+    assert result["provider_calls"] == {
+        "asked": [],
+        "answered": [],
+        "did_not_answer": [],
+        "not_attempted": ["TRADINGVIEW"],
+        "coverage": "NONE",
+    }
+    assert "TRADINGVIEW" not in result["sources"]
 
 
 @pytest.mark.asyncio
-async def test_marketaux_error_keeps_identity_not_quote_coverage(monkeypatch):
-    """Keep a scoped feed outside TradingView data coverage, not outside errors."""
+async def test_marketaux_has_direct_identity_and_legacy_news_is_not_attempted(monkeypatch):
+    """Keep Marketaux direct while excluding the retired news compatibility path."""
     from tapebasis.reconcile import ask
+
+    async def retired(*_args, **_kwargs):
+        return {"items": []}
+
+    monkeypatch.setattr(tv_access, "news", retired)
+    pair = await ask(tv_access.news)
+    assert pair.asked == []
+    assert pair.answered == []
+    assert pair.errors == []
+    assert pair.tv.error["code"] == "NOT_ATTEMPTED"
 
     monkeypatch.delenv("MARKETAUX_API_TOKEN", raising=False)
     with pytest.raises(ProviderError) as missing:
-        await tv_access.news("NASDAQ:NVDA")
-    assert missing.value.to_dict()["provider"] == "MARKETAUX"
-    assert missing.value.code == "NOT_CONFIGURED"
-
-    pair = await ask(lambda: tv_access.news("NASDAQ:NVDA"))
-    assert pair.asked == ["TRADINGVIEW"]
-    assert pair.answered == []
-    assert pair.errors[0]["provider"] == "MARKETAUX"
+        await blocking_pool.run(news._direct_marketaux_news, marketaux_service, "NVDA", 10)
+    assert missing.value.to_dict() == {
+        "provider": "MARKETAUX",
+        "code": "NOT_CONFIGURED",
+        "message": "MARKETAUX_API_TOKEN not configured",
+    }
 
 
 @pytest.mark.asyncio
@@ -172,10 +202,7 @@ async def test_unknown_news_symbol_is_not_silent_empty_success(monkeypatch):
 async def test_batch_search_failure_is_scoped_to_its_symbol(monkeypatch):
     """Keep another valid quote while a failed resolver becomes that row's error."""
     async def resolve(symbol, provider):
-        resolution = Resolution(
-            query=symbol, provider=provider,
-            symbol=f"NASDAQ:{symbol}" if provider == "TRADINGVIEW" else symbol,
-        )
+        resolution = Resolution(query=symbol, provider=provider, symbol=symbol)
         if symbol == "MSFT" or provider not in {"TRADINGVIEW", "FINVIZ", "YAHOO"}:
             resolution.symbol = None
         if symbol == "MSFT" and provider == "YAHOO":
@@ -184,9 +211,6 @@ async def test_batch_search_failure_is_scoped_to_its_symbol(monkeypatch):
                 "code": "UPSTREAM_RATE_LIMIT",
             }
         return resolution
-
-    async def batch_quotes(_tickers):
-        return {"AAPL": {"close": 190.0, "change": 1.0}}
 
     async def forbidden_quote(symbol):
         assert symbol == "AAPL"
@@ -199,7 +223,11 @@ async def test_batch_search_failure_is_scoped_to_its_symbol(monkeypatch):
     monkeypatch.setattr(tools_market,"resolve_sa", lambda symbol: Resolution(symbol, "SA"))
     monkeypatch.setattr(tools_market, "_bloomberg_resolution", lambda symbol: Resolution(symbol, "BLOOMBERG"))
     from tapebasis import fv_access, tv_access, yh_access
-    monkeypatch.setattr(tv_access, "quotes", batch_quotes)
+
+    async def retired(_tickers):
+        raise AssertionError("batch quotes must not request disabled TradingView rows")
+
+    monkeypatch.setattr(tv_access, "quotes", retired)
     monkeypatch.setattr(yh_access, "quote", forbidden_quote)
     monkeypatch.setattr(fv_access, "screener_rows", no_finviz_rows)
     result = await tools_market.stock_prices("AAPL,MSFT")
@@ -225,13 +253,25 @@ async def test_stock_news_forwards_marketaux_error_to_envelope(monkeypatch):
     async def quiet(_symbol, **_kwargs):
         return {"items": [], "news": []}
 
+    def unconfigured(_symbol, *, limit):
+        assert limit == 10
+        return {"error": "MARKETAUX_API_TOKEN not configured"}
+
+    async def retired(*_args, **_kwargs):
+        raise AssertionError("direct news must not call the retired TradingView wrapper")
+
     monkeypatch.setattr(news.fv_access, "news", quiet)
     monkeypatch.setattr(news.yh_access, "news", quiet)
+    monkeypatch.setattr(marketaux_service, "fetch_news_summary", unconfigured)
+    monkeypatch.setattr(tv_access, "news", retired)
     result = await tools_market.stock_news("AAPL")
     assert result["errors"] == [{
         "provider": "MARKETAUX", "code": "NOT_CONFIGURED",
         "message": "MARKETAUX_API_TOKEN not configured",
     }]
+    assert result["news"]["endpoints"]["MARKETAUX"] == "api.marketaux.com/v1/news/all"
+    assert "TRADINGVIEW" not in result["news"]["provider_calls"]["asked"]
+    assert "TRADINGVIEW" not in result["sources"]
 
 
 def test_finviz_distances_and_dividend_units_are_numeric():
@@ -309,11 +349,19 @@ async def test_stock_earnings_public_defaults_and_explicit_source_pages(monkeypa
             "fundamental_series": dict(source["fundamental_series"]),
         }
 
+    async def retired(_symbol):
+        raise AssertionError("earnings must not request the retired scanner calendar")
+
     monkeypatch.setattr(tools_market, "resolve", resolved)
     monkeypatch.setattr(fv_access, "earnings", finviz)
-    monkeypatch.setattr(tv_access, "earnings", lambda _symbol: {})
+    monkeypatch.setattr(tv_access, "earnings", retired)
     monkeypatch.setattr(yh_access, "quote", lambda _symbol: {})
     result = await tools_market.stock_earnings("AAPL")
+    assert "TRADINGVIEW" not in result["providers_answered"]
+    assert "TRADINGVIEW" not in result["sources"]
+    assert all(error["provider"] != "TRADINGVIEW" for error in result["errors"])
+    assert result["data"]["tradingview_last_earnings"] is None
+    assert result["data"]["tradingview_next_earnings"] is None
     assert result["data"]["quarterly"] == source["quarterly"][-12:]
     assert result["data"]["revisions"] == source["revisions"][-200:]
     assert result["data"]["annual"] == source["annual"]
@@ -331,54 +379,39 @@ async def test_stock_earnings_public_defaults_and_explicit_source_pages(monkeypa
     assert "annual" not in result["data"]
 
 
-def test_period_spellings_and_month_resolution_are_behavioral():
-    """Use month aliases in both providers and never degrade 1M to one minute."""
-    import json
-    from tapebasis.providers.tradingview import native
+@pytest.mark.asyncio
+async def test_period_spellings_are_yahoo_only_and_never_open_a_feed(monkeypatch):
+    """Normalize Yahoo month aliases without any retired chart-feed fallback."""
+    import socket
 
+    def refuse_socket(*_args, **_kwargs):
+        raise AssertionError("local period validation attempted a provider connection")
+
+    monkeypatch.setattr(socket, "create_connection", refuse_socket)
+    monkeypatch.setattr(socket.socket, "connect", refuse_socket)
     assert yh_access.history_period("6m") == "6mo"
     assert yh_access.history_period("1mo") == "1mo"
+    assert yh_access.history_period("1m") == "1mo"
     with pytest.raises(ValueError, match="Invalid period"):
         yh_access.history_period("5y")
-    sent = []
-
-    class Socket:
-        def send(self, frame):
-            sent.append(json.loads(frame.split("~m~", 2)[2]))
-
-        def recv(self):
-            return "~m~80~m~" + json.dumps({
-                "m": "series_completed", "p": ["session", "series", "du"],
-            })
-
-        def close(self):
-            return None
-
-    class FakeWebsocket:
-        @staticmethod
-        def create_connection(*_args, **_kwargs):
-            return Socket()
-
-    import sys
-    import types
-    monkeypatch = pytest.MonkeyPatch()
-    monkeypatch.setitem(sys.modules, "websocket", FakeWebsocket())
-    monkeypatch.setattr(native, "_token", lambda prefix="cs": prefix)
-    try:
-        assert native._history_blocking("NASDAQ:NVDA", "1M", 12, 1.0) == []
-    finally:
-        monkeypatch.undo()
-    created = next(item for item in sent if item["m"] == "create_series")
-    assert created["p"][4] == "1M"
+    with pytest.raises(NotApplicable) as disabled:
+        # The legacy one-month chart resolution is retired, not redirected.
+        await tv_access.history("NASDAQ:NVDA", period="1mo", interval="1M")
+    assert disabled.value.provider == "TRADINGVIEW"
 
 
-def test_ema9_is_explicitly_requested_not_derived():
-    """Include EMA9 in the native scanner request rather than inventing a value."""
-    from tapebasis.providers.tradingview.core.services.indicators import extract_extended_indicators
-    from tapebasis.providers.tradingview.core.services.screener_provider import TA_EXTRA_COLUMNS
+def test_independent_ema9_calculation_requires_no_scanner(monkeypatch):
+    """Calculate EMA9 locally from Yahoo-style closes, not a scanner indicator."""
+    from tapebasis.services.indicators_calc import calc_ema
 
-    assert "EMA9" in TA_EXTRA_COLUMNS
-    assert extract_extended_indicators({"EMA9": 123.45678, "close": 125})["ema"]["ema9"] == 123.4568
+    async def forbidden(*_args, **_kwargs):
+        raise AssertionError("local EMA9 calculation attempted provider access")
+
+    monkeypatch.setattr(yh_access, "history_candles", forbidden)
+    assert calc_ema([1.0] * 9 + [2.0], 9)[-1] == pytest.approx(1.2)
+    assert calc_ema([1.0] * 9, 9) == [None] * 8 + [pytest.approx(1.0)]
+    assert calc_ema([1.0] * 9 + [2.0], 9)[:-1] == [None] * 8 + [1.0]
+    assert calc_ema([1.0] * 8, 9) == [None] * 8
 
 
 @pytest.mark.asyncio
@@ -436,7 +469,11 @@ async def test_health_scope_includes_failed_attempts_only():
         raise NotApplicable("YAHOO", "not carried")
 
     pair = await ask(tv, fv, yh)
-    assert pair.asked == ["TRADINGVIEW", "FINVIZ"]
+    assert pair.asked == ["FINVIZ"]
+    assert pair.tv.error["code"] == "NOT_ATTEMPTED"
+    assert pair.errors == [{
+        "provider": "FINVIZ", "code": "NO_DATA", "message": "no page",
+    }]
 
 
 def test_batch_timeout_error_keeps_timeout_code():
@@ -628,9 +665,13 @@ async def test_normalized_slug_is_not_proven_identity(monkeypatch):
     from tapebasis import bb_access as access
     async def resolve(query, provider):
         if provider == "FINVIZ":
-            return Resolution(query=query, provider=provider, symbol=query, method="normalise")
+            return Resolution(
+                query=query, provider=provider, symbol=query, method="normalise",
+            )
         if provider == "SA":
-            return Resolution(query=query, provider=provider, symbol=query.lower(), method="mechanical")
+            return Resolution(
+                query=query, provider=provider, symbol=query.lower(), method="mechanical",
+            )
         return Resolution(query=query, provider=provider, method="search")
     async def forbidden(*_args, **_kwargs):
         raise AssertionError("invalid symbol reached a provider quote transport")
@@ -639,6 +680,74 @@ async def test_normalized_slug_is_not_proven_identity(monkeypatch):
     result = await tools_market.stock_quote("ZZZZZ")
     assert [error["code"] for error in result["errors"]] == ["INVALID_TICKER"]
     assert result["data_provider"] == "NONE"
+    assert result["provider_calls"] == {
+        "asked": [], "answered": [], "did_not_answer": [],
+        "not_attempted": ["TRADINGVIEW"], "coverage": "NONE",
+    }
+
+
+@pytest.mark.asyncio
+async def test_explicit_bloomberg_id_is_not_a_mechanical_guess(monkeypatch):
+    """An explicit Bloomberg id reaches its provider after native searches miss."""
+    from tapebasis import bb_access as access
+
+    async def resolve(query, provider):
+        return Resolution(query=query, provider=provider, method="search")
+
+    asked = []
+
+    async def bloomberg_failure(_symbol):
+        asked.append(_symbol)
+        raise ProviderError("BLOOMBERG", "page refused", code="UPSTREAM_BLOCKED")
+
+    monkeypatch.setattr(tools_market, "resolve", resolve)
+    monkeypatch.setattr(
+        tools_market, "resolve_sa",
+        lambda query: Resolution(query=query, provider="SA", method="normalise"),
+    )
+    monkeypatch.setattr(access, "quote", bloomberg_failure)
+    result = await tools_market.stock_quote("AAPL:US")
+
+    assert asked == ["AAPL:US"]
+    assert result["errors"] == [{
+        "provider": "BLOOMBERG", "code": "UPSTREAM_BLOCKED",
+        "message": "page refused",
+    }]
+    assert result["provider_calls"]["asked"] == ["BLOOMBERG"]
+    assert result["provider_calls"]["did_not_answer"] == ["BLOOMBERG"]
+
+
+@pytest.mark.asyncio
+async def test_batch_never_turns_normalized_tickers_into_bloomberg_guesses(monkeypatch):
+    """The batch admission rule prevents unverified mechanical Bloomberg fetches."""
+    from tapebasis import bb_access as access
+
+    async def resolve(query, provider):
+        symbol = None
+        return Resolution(
+            query=query, provider=provider, symbol=symbol, method="normalise",
+        )
+
+    async def no_rows(_symbols):
+        return []
+
+    async def forbidden(*_args, **_kwargs):
+        raise AssertionError("unverified batch identity reached a quote transport")
+
+    monkeypatch.setattr(tools_market, "resolve", resolve)
+    monkeypatch.setattr(
+        tools_market, "resolve_sa",
+        lambda query: Resolution(query=query, provider="SA", method="normalise"),
+    )
+    monkeypatch.setattr(tools_market.fv_access, "screener_rows", no_rows)
+    monkeypatch.setattr(access, "quote", forbidden)
+    result = await tools_market.stock_prices("ZZZZZ")
+    row = result["data"][0]
+
+    assert row["data_provider"] == "NONE"
+    assert "BLOOMBERG" not in row["asked"]
+    assert "unverified" in row["misses"]["BLOOMBERG"]
+    assert all(error["provider"] != "BLOOMBERG" for error in row["errors"])
 
 
 @pytest.mark.asyncio
@@ -662,107 +771,119 @@ async def test_search_failure_never_becomes_fake_invalid_symbol(monkeypatch):
         "UPSTREAM_RATE_LIMIT", "UPSTREAM_BLOCKED",
     }
     assert {error["provider"] for error in result["errors"]} == {"YAHOO", "INVESTING"}
+    assert result["provider_calls"] == {
+        "asked": ["YAHOO", "INVESTING"], "answered": [],
+        "did_not_answer": ["YAHOO", "INVESTING"],
+        "not_attempted": ["TRADINGVIEW"], "coverage": "NONE",
+    }
 
 
 @pytest.mark.asyncio
-async def test_ema9_scanner_to_analysis_and_missing_indicator():
-    """Request EMA9 from the scanner, expose it, and preserve absence as null."""
-    import sys
-    from types import ModuleType
-    from tapebasis.providers.tradingview.core.services import (
-        screener_provider, screener_service,
-    )
-    seen = {}
-    scanner_row = SimpleNamespace(indicators={
-        "open": 124.0, "close": 125.0, "high": 126.0, "low": 123.0,
-        "volume": 1000000, "SMA20": 121.0, "BB.upper": 132.0,
-        "BB.lower": 118.0, "ATR": 1.5, "RSI": 54.2,
-        "EMA9": 123.45678, "EMA20": 120.0,
-    })
+@pytest.mark.parametrize(("name", "args"), [
+    ("quote", ("NASDAQ:AAPL",)),
+    ("quotes", (["NASDAQ:AAPL"],)),
+    ("history", ("NASDAQ:AAPL",)),
+    ("history_candles", ("NASDAQ:AAPL",)),
+    ("stock_screen", ()),
+    ("technical_analysis", ("AAPL",)),
+    ("news", ("AAPL",)),
+    ("index_snapshot", ()),
+    ("market_snapshot", ()),
+    ("earnings", ("AAPL",)),
+])
+async def test_legacy_access_has_no_scanner_page_feed_or_search(
+    monkeypatch, name, args,
+):
+    """Legacy access stubs translate to NOT_ATTEMPTED before transport or search."""
+    import socket
+    from tapebasis import symbols
+    from tapebasis.reconcile import _error_dict
 
-    def get_multiple_analysis(**kwargs):
-        seen.update(kwargs)
-        return {
-            "BIST:THYAO": SimpleNamespace(indicators=dict(scanner_row.indicators))
-        }
-    provider = ModuleType("tradingview_ta")
-    provider.get_multiple_analysis = get_multiple_analysis
-    monkeypatch = pytest.MonkeyPatch()
-    monkeypatch.setitem(sys.modules, "tradingview_ta", provider)
-    monkeypatch.setattr(screener_provider, "_SCREENER_CACHE", {})
-    monkeypatch.setattr(screener_provider, "_wait_for_failure_cooldown", lambda: None)
-    monkeypatch.setattr(screener_provider, "_retry_delays", lambda: ())
-    try:
-        analysed = screener_service.analyze_coin("THYAO", "BIST", "1D")
-        assert "EMA9" in seen["additional_indicators"]
-        assert analysed["price_data"]["current_price"] == 125.0
-        assert analysed["ema"]["ema9"] == 123.4568
-        screener_provider._SCREENER_CACHE.clear()
-        scanner_row.indicators.pop("EMA9")
-        assert screener_service.analyze_coin("THYAO", "BIST", "1D")["ema"]["ema9"] is None
-    finally:
-        monkeypatch.undo()
+    def refuse_socket(*_args, **_kwargs):
+        raise AssertionError("retired TradingView access attempted a socket")
+
+    async def refuse_discovery(*_args, **_kwargs):
+        raise AssertionError("retired TradingView access attempted symbol discovery")
+
+    monkeypatch.setattr(socket, "create_connection", refuse_socket)
+    monkeypatch.setattr(socket.socket, "connect", refuse_socket)
+    monkeypatch.setattr(symbols, "shared_client", refuse_discovery)
+    monkeypatch.setattr(symbols, "call", refuse_discovery)
+    assert not hasattr(symbols, "_tradingview_search")
+    assert not hasattr(symbols, "_tradingview_quotes")
+    with pytest.raises(NotApplicable) as disabled:
+        await getattr(tv_access, name)(*args)
+    error = _error_dict("TRADINGVIEW", disabled.value)
+    assert error["provider"] == "TRADINGVIEW"
+    assert error["code"] == "NOT_ATTEMPTED"
+    assert "disabled by policy" in error["message"]
 
 
-@pytest.mark.asyncio
-async def test_analysis_unavailable_does_not_claim_analysis_success(monkeypatch):
-    """Keep quote fallback while nulling and typing the missing analysis surface."""
+async def _analysis_fixture(monkeypatch, *, yahoo_failure=False):
+    """Return analysis with local Finviz and Yahoo legs and guarded disabled access."""
     async def resolve(query, provider):
-        symbols = {"TRADINGVIEW": "NASDAQ:AAPL", "FINVIZ": "AAPL", "YAHOO": "AAPL"}
+        symbols = {"FINVIZ": "AAPL", "YAHOO": "AAPL"}
         return Resolution(query=query, provider=provider, symbol=symbols.get(provider))
-    monkeypatch.setattr(tools_market, "resolve", resolve)
-    from tapebasis import fv_access, tv_access, yh_access
-    async def tv_down(*_args, **_kwargs):
-        raise ProviderError("TRADINGVIEW", "technical analysis refused", code="UPSTREAM_ERROR")
-    monkeypatch.setattr(tv_access, "technical_analysis", tv_down)
-    async def fv_quote(_symbol):
-        return {"snapshot_numeric": {"Price": 200.0}}
-    async def yh_quote(_symbol):
-        return {"price": 200.0}
-    monkeypatch.setattr(fv_access, "quote", fv_quote)
-    monkeypatch.setattr(yh_access, "quote", yh_quote)
-    result = await tools_market.technical_analysis("AAPL")
-    assert result["data"]["analysis"] is None
-    assert result["data"]["analysis_available"] is False
-    assert result["data"]["finviz_snapshot"]["Price"] == 200.0
-    assert result["data"]["yahoo_quote"]["price"] == 200.0
-    assert result["data_provider"] == "PARTIAL"
-    assert any(error["provider"] == "TRADINGVIEW" for error in result["errors"])
-    assert set(result["providers_answered"]) == {"FINVIZ", "YAHOO"}
-    assert "TRADINGVIEW" not in result["providers_answered"]
-
-
-@pytest.mark.asyncio
-async def test_analysis_unconfigured_tv_preserves_fallback_and_error(monkeypatch):
-    """Retain usable quote legs and NOT_CONFIGURED without inventing TV analysis."""
-    async def resolve(query, provider):
-        symbols = {"TRADINGVIEW": "NASDAQ:AAPL", "FINVIZ": "AAPL", "YAHOO": "AAPL"}
-        return Resolution(query=query, provider=provider, symbol=symbols.get(provider))
-
-    async def not_configured(*_args, **_kwargs):
-        raise ProviderError("TRADINGVIEW", "dependency unavailable", code="NOT_CONFIGURED")
 
     async def finviz(_symbol):
         return {"snapshot_numeric": {"Price": 201.0, "RSI (14)": 52.5}}
 
     async def yahoo(_symbol):
+        if yahoo_failure:
+            raise ProviderError("YAHOO", "chart refused", code="UPSTREAM_BLOCKED")
         return {"price": 201.0, "change_pct": 0.5, "market_time": 1793739601}
 
-    monkeypatch.setattr(tools_market, "resolve", resolve)
-    monkeypatch.setattr(tv_access, "technical_analysis", not_configured)
+    async def retired(*_args, **_kwargs):
+        raise AssertionError("technical analysis must not call retired TradingView access")
+
+    real_ask = tools_market.ask
+
+    async def scoped_ask(tv_fn=None, *args, **kwargs):
+        """Reject a disabled call plan before delegating the real fan-out."""
+        assert tv_fn is None
+        return await real_ask(tv_fn, *args, **kwargs)
+
     from tapebasis import fv_access, yh_access
+
+    monkeypatch.setattr(tools_market, "resolve", resolve)
+    monkeypatch.setattr(tools_market, "ask", scoped_ask)
+    monkeypatch.setattr(tv_access, "technical_analysis", retired)
     monkeypatch.setattr(fv_access, "quote", finviz)
     monkeypatch.setattr(yh_access, "quote", yahoo)
-    result = await tools_market.technical_analysis("AAPL")
-    assert result["data_provider"] == "PARTIAL"
+    return await tools_market.technical_analysis("AAPL")
+
+
+@pytest.mark.asyncio
+async def test_analysis_disabled_preserves_independent_success(monkeypatch):
+    """Keep independent quotes ALL while naming the disabled indicator capability."""
+    result = await _analysis_fixture(monkeypatch)
+    status = result["data"]["analysis_status"]
     assert result["data"]["analysis"] is None
     assert result["data"]["analysis_available"] is False
+    assert status["provider"] == "TRADINGVIEW"
+    assert status["attempted"] is False
+    assert status["code"] == "NOT_ATTEMPTED"
+    assert "disabled by policy" in status["reason"]
     assert result["data"]["finviz_snapshot"]["RSI (14)"] == 52.5
     assert result["data"]["yahoo_quote"] == {
         "price": 201.0, "change_pct": 0.5, "market_time": 1793739601,
     }
+    assert result["data_provider"] == "ALL"
+    assert result["providers_answered"] == ["FINVIZ", "YAHOO"]
+    assert result["errors"] == []
+    assert "TRADINGVIEW" not in result["sources"]
+
+
+@pytest.mark.asyncio
+async def test_analysis_keeps_a_genuine_independent_failure_partial(monkeypatch):
+    """A failed Yahoo leg remains a failure instead of being hidden by disabled scope."""
+    result = await _analysis_fixture(monkeypatch, yahoo_failure=True)
+    assert result["data_provider"] == "FINVIZ"
+    assert result["data"]["analysis_available"] is False
+    assert result["data"]["finviz_snapshot"]["Price"] == 201.0
+    assert result["data"]["yahoo_quote"]["price"] is None
+    assert result["providers_answered"] == ["FINVIZ"]
     assert result["errors"] == [{
-        "provider": "TRADINGVIEW", "code": "NOT_CONFIGURED",
-        "message": "dependency unavailable",
+        "provider": "YAHOO", "code": "UPSTREAM_BLOCKED", "message": "chart refused",
     }]
-    assert set(result["providers_answered"]) == {"FINVIZ", "YAHOO"}
+    assert all(error["provider"] != "TRADINGVIEW" for error in result["errors"])

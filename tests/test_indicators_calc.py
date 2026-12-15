@@ -12,7 +12,7 @@ from __future__ import annotations
 import math
 import random
 
-from tapebasis.providers.tradingview.core.services.indicators_calc import (
+from tapebasis.services.indicators_calc import (
     calc_atr,
     calc_bollinger,
     calc_donchian,

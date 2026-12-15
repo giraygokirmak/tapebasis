@@ -16,7 +16,7 @@ from datetime import date, datetime, timezone
 import pytest
 
 from tapebasis.freshness import freshest, parse_market_timestamp, session_date
-from tapebasis.reconcile import FINVIZ, TRADINGVIEW, FieldSpec, merge
+from tapebasis.reconcile import FINVIZ, YAHOO, FieldSpec, merge_many
 
 
 REFERENCE = datetime(2026, 11, 4, 7, 30, tzinfo=timezone.utc)
@@ -121,73 +121,87 @@ def test_unparseable_input_returns_none_instead_of_raising(raw):
 def test_freshest_picks_the_later_reading():
     early = datetime(2026, 11, 3, 20, 59, tzinfo=timezone.utc)
     late = datetime(2026, 11, 3, 21, 0, 1, tzinfo=timezone.utc)
-    assert freshest((TRADINGVIEW, late), (FINVIZ, early)) == TRADINGVIEW
-    assert freshest((TRADINGVIEW, early), (FINVIZ, late)) == FINVIZ
+    assert freshest((YAHOO, late), (FINVIZ, early)) == YAHOO
+    assert freshest((YAHOO, early), (FINVIZ, late)) == FINVIZ
 
 
 def test_unknown_timestamps_cannot_win():
     known = datetime(2026, 11, 3, 20, 0, tzinfo=timezone.utc)
-    assert freshest((TRADINGVIEW, None), (FINVIZ, known)) == FINVIZ
+    assert freshest((YAHOO, None), (FINVIZ, known)) == FINVIZ
 
 
 def test_no_known_timestamp_returns_none():
-    assert freshest((TRADINGVIEW, None), (FINVIZ, None)) is None
+    assert freshest((YAHOO, None), (FINVIZ, None)) is None
 
 
 # ── merge resolution ────────────────────────────────────────────────────────
 
 
 def _specs():
-    return (FieldSpec("price", lambda p: p.get("price"), lambda p: p.get("price")),)
+    """Compare Yahoo and Finviz prices through the active generic reconciler."""
+    return (
+        FieldSpec(
+            "price",
+            fv_get=lambda p: p.get("price"),
+            yh_get=lambda p: p.get("price"),
+        ),
+    )
+
+
+def _merge(yahoo, finviz, specs=None, *, yahoo_time=None, finviz_time=None):
+    """Merge active-provider payloads and retain their independent print clocks."""
+    return merge_many(
+        {YAHOO: yahoo, FINVIZ: finviz},
+        specs or _specs(),
+        times={YAHOO: yahoo_time, FINVIZ: finviz_time},
+    )
 
 
 def test_recency_decides_the_single_value_not_provider_identity():
     """Finviz is the old hard-coded winner; freshness must be able to override it."""
-    tv = {"price": 100.0}
-    fv = {"price": 100.0}
-    merged = merge(
-        tv, fv, _specs(),
-        tv_time="2026-11-03T21:00:00+00:00",
-        fv_time="Nov 03 • 3:59 PM ET",
+    merged = _merge(
+        {"price": 100.0}, {"price": 100.0},
+        yahoo_time="2026-11-03T21:00:00+00:00",
+        finviz_time="Nov 03 • 3:59 PM ET",
     )
-    assert merged.chosen == TRADINGVIEW
+    assert merged.chosen == YAHOO
 
 
-def test_stale_tradingview_loses_to_a_fresher_finviz_print():
-    merged = merge(
-        {"price": 100.0}, {"price": 100.0}, _specs(),
-        tv_time="Nov 03 • 3:59 PM ET",
-        fv_time="2026-11-03T21:00:00+00:00",
+def test_stale_yahoo_loses_to_a_fresher_finviz_print():
+    merged = _merge(
+        {"price": 100.0}, {"price": 100.0},
+        yahoo_time="Nov 03 • 3:59 PM ET",
+        finviz_time="2026-11-03T21:00:00+00:00",
     )
     assert merged.chosen == FINVIZ
 
 
 def test_single_value_is_returned_and_both_readings_are_kept():
-    """The response holds one number; the audit trail holds two."""
-    merged = merge(
-        {"price": 331.0}, {"price": 340.0}, _specs(),
-        tv_time="2026-11-03T21:00:00+00:00",
-        fv_time="2026-11-03T20:59:00+00:00",
+    """The response holds one number; the audit trail holds both."""
+    merged = _merge(
+        {"price": 331.0}, {"price": 340.0},
+        yahoo_time="2026-11-03T21:00:00+00:00",
+        finviz_time="2026-11-03T20:59:00+00:00",
     )
-    assert merged.data["price"] == 331.0  # the fresher (TradingView) value
-    assert merged.comparisons[0]["values"][TRADINGVIEW] == 331.0
+    assert merged.data["price"] == 331.0  # the fresher Yahoo value
+    assert merged.comparisons[0]["values"][YAHOO] == 331.0
     assert merged.comparisons[0]["values"][FINVIZ] == 340.0
     assert "price" in merged.mismatches  # 2.7 % is well outside 0.5 %
     assert merged.comparisons[0]["match"] is False
 
 
 def test_a_within_tolerance_disagreement_is_not_a_mismatch():
-    merged = merge(
-        {"price": 331.0}, {"price": 331.5}, _specs(),
-        tv_time="2026-11-03T21:00:00+00:00",
-        fv_time="2026-11-03T20:59:00+00:00",
+    merged = _merge(
+        {"price": 331.0}, {"price": 331.5},
+        yahoo_time="2026-11-03T21:00:00+00:00",
+        finviz_time="2026-11-03T20:59:00+00:00",
     )
     assert merged.mismatches == []
     assert merged.data["price"] == 331.0
 
 
 def test_without_timestamps_finviz_remains_the_documented_default():
-    merged = merge({"price": 1.0}, {"price": 1.0}, _specs())
+    merged = _merge({"price": 1.0}, {"price": 1.0})
     assert merged.chosen == FINVIZ
     assert merged.freshness["decision"] == "no_timestamp"
     assert "documented order" in merged.freshness["reason"]
@@ -195,25 +209,27 @@ def test_without_timestamps_finviz_remains_the_documented_default():
 
 def test_identical_timestamps_fall_back_to_finviz_deterministically():
     same = "2026-11-03T21:00:00+00:00"
-    merged = merge({"price": 1.0}, {"price": 2.0}, _specs(), tv_time=same, fv_time=same)
+    merged = _merge(
+        {"price": 1.0}, {"price": 2.0}, yahoo_time=same, finviz_time=same
+    )
     assert merged.chosen == FINVIZ
     assert merged.data["price"] == 2.0
 
 
 def test_winner_missing_a_field_falls_back_to_the_other_side():
     """Freshness decides between competing values, not whether a value exists."""
-    tv = {"price": 100.0}          # fresher
-    fv = {"price": 100.0, "pe_ratio": 36.9}
-    merged = merge(
-        tv, fv,
-        (
-            FieldSpec("price", lambda p: p.get("price"), lambda p: p.get("price")),
-            FieldSpec("pe_ratio", lambda p: p.get("pe_ratio"), lambda p: p.get("pe_ratio")),
-        ),
-        tv_time="2026-11-03T21:00:00+00:00",
-        fv_time="2026-11-03T20:59:00+00:00",
+    yahoo = {"price": 100.0}  # fresher
+    finviz = {"price": 100.0, "pe_ratio": 36.9}
+    specs = (
+        FieldSpec("price", fv_get=lambda p: p.get("price"), yh_get=lambda p: p.get("price")),
+        FieldSpec("pe_ratio", fv_get=lambda p: p.get("pe_ratio"), yh_get=lambda p: p.get("pe_ratio")),
     )
-    assert merged.chosen == TRADINGVIEW
+    merged = _merge(
+        yahoo, finviz, specs,
+        yahoo_time="2026-11-03T21:00:00+00:00",
+        finviz_time="2026-11-03T20:59:00+00:00",
+    )
+    assert merged.chosen == YAHOO
     assert merged.data["price"] == 100.0
     # Only Finviz has P/E, so it is used despite losing on freshness.
     assert merged.data["pe_ratio"] == 36.9
@@ -227,7 +243,9 @@ def test_notice_claims_newer_print_only_when_it_is_actually_newer():
     from tapebasis.reconcile import notice_for
 
     same = "2026-11-03T21:00:00+00:00"
-    tied = merge({"price": 1.0}, {"price": 2.0}, _specs(), tv_time=same, fv_time=same)
+    tied = _merge(
+        {"price": 1.0}, {"price": 2.0}, yahoo_time=same, finviz_time=same
+    )
     text = notice_for(tied)
     assert "printed more recently" not in text
     assert "same instant" in text
@@ -242,7 +260,7 @@ def test_notice_does_not_speculate_when_no_timestamp_was_available():
     """
     from tapebasis.reconcile import notice_for
 
-    merged = merge({"price": 1.0}, {"price": 2.0}, _specs())
+    merged = _merge({"price": 1.0}, {"price": 2.0})
     text = notice_for(merged)
     assert "printed more recently" not in text
     assert "print time" not in text
@@ -252,14 +270,14 @@ def test_notice_does_not_speculate_when_no_timestamp_was_available():
 def test_notice_names_the_fresher_provider_when_they_agree():
     from tapebasis.reconcile import notice_for
 
-    merged = merge(
-        {"price": 100.0}, {"price": 100.0}, _specs(),
-        tv_time="2026-11-03T21:00:01+00:00",
-        fv_time="2026-11-03T20:59:00+00:00",
+    merged = _merge(
+        {"price": 100.0}, {"price": 100.0},
+        yahoo_time="2026-11-03T21:00:01+00:00",
+        finviz_time="2026-11-03T20:59:00+00:00",
     )
     text = notice_for(merged)
     assert "agree within tolerance" in text
-    assert "TRADINGVIEW's because it printed more recently" in text
+    assert "YAHOO's because it printed more recently" in text
 
 
 # ── float32 noise at the provider boundary ──────────────────────────────────

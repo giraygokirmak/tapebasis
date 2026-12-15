@@ -1,4 +1,4 @@
-"""Merge symbol news from TradingView/Marketaux, Finviz and Yahoo Finance.
+"""Merge symbol news from direct Marketaux, Finviz and Yahoo Finance.
 
 StockAnalysis and Bloomberg currently expose quote and market-board adapters,
 not symbol-news feeds in this server. The available feeds are asked directly and
@@ -14,20 +14,20 @@ from datetime import datetime, timezone
 from typing import Any, Iterable
 from urllib.parse import urlsplit
 
-from . import fv_access, symbols, tv_access, yh_access
+from . import fv_access, symbols, yh_access
 from .freshness import parse_news_timestamp
-from .merge_helpers import fv_news_fields, tv_news_fields, yahoo_news_fields
-from .providers_state import NotApplicable, provider_from_answered
-from .reconcile import FINVIZ, TRADINGVIEW, YAHOO, Pair, ask
+from .merge_helpers import fv_news_fields, marketaux_news_fields, yahoo_news_fields
+from .providers_state import MARKETAUX, NotApplicable, error_code, provider_from_answered
+from .reconcile import FINVIZ, YAHOO, Attempt, Pair, _error_dict, ask
 
 #: Every news-shaped symbol response carries this many stories by default.
 NEWS_LIMIT = 10
 MAX_NEWS_LIMIT = 50
-NEWS_PROVIDERS = (TRADINGVIEW, FINVIZ, YAHOO)
+NEWS_PROVIDERS = (FINVIZ, YAHOO, MARKETAUX)
 
 #: Display precedence selects a representative and breaks equal-time ties. It
-#: never displaces a newer Yahoo or TradingView story with an older Finviz one.
-_DISPLAY_ORDER = (FINVIZ, TRADINGVIEW, YAHOO)
+#: never displaces a newer Yahoo or Marketaux story with an older Finviz one.
+_DISPLAY_ORDER = (FINVIZ, YAHOO, MARKETAUX)
 
 _STOPWORDS = frozenset({
     "a", "an", "and", "as", "at", "by", "for", "from", "in", "into", "is",
@@ -273,6 +273,27 @@ def merge_news(
     return block
 
 
+def _direct_marketaux_news(service, symbol: str, limit: int) -> dict[str, Any]:
+    """Normalize direct Marketaux status without consulting TradingView."""
+    from .providers_state import NoDataError, ProviderError
+
+    data = service.fetch_news_summary(symbol, limit=limit)
+    if data.get("error"):
+        code = "NOT_CONFIGURED" if "not configured" in str(data["error"]).lower() else "UPSTREAM_ERROR"
+        raise ProviderError(MARKETAUX, str(data["error"]), code=code)
+    if not data.get("items"):
+        raise NoDataError(MARKETAUX, f"Marketaux has no headlines for {symbol}")
+    return data
+
+
+async def _attempt_marketaux(call) -> dict[str, Any] | Exception:
+    """Return either the direct Marketaux payload or its isolated exception."""
+    try:
+        return await call()
+    except Exception as exc:  # noqa: BLE001 - independent leg failure
+        return exc
+
+
 async def fetch_news(
     symbol: str,
     *,
@@ -288,15 +309,18 @@ async def fetch_news(
     """
     limit = news_limit(limit)
     ticker = symbols.strip_exchange(symbol).upper()
-    tv_res, fv_res, yh_res = await asyncio.gather(
-        symbols.resolve(symbol, TRADINGVIEW),
+    fv_res, yh_res = await asyncio.gather(
         symbols.resolve(symbol, FINVIZ),
         symbols.resolve(symbol, YAHOO),
     )
 
-    async def tv_call() -> dict[str, Any]:
-        """Return Marketaux headlines resolved to TradingView's ticker spelling."""
-        return await tv_access.news(tv_res.require(), limit=limit)
+    async def marketaux_news() -> dict[str, Any]:
+        """Return direct Marketaux headlines, never labelled as TradingView."""
+        from . import blocking_pool, marketaux_service
+
+        return await blocking_pool.run(
+            _direct_marketaux_news, marketaux_service, ticker, limit
+        )
 
     async def fv_call() -> dict[str, Any]:
         """Return Finviz headlines, with optional article price reactions."""
@@ -308,39 +332,60 @@ async def fetch_news(
         """Return Yahoo Finance headlines from its resolved symbol search."""
         return await yh_access.news(yh_res.require(), limit=limit)
 
-    pair: Pair = await ask(tv_call, fv_call, yh_call)
+    pair, marketaux_outcome = await asyncio.gather(
+        ask(None, fv_call, yh_call),
+        _attempt_marketaux(marketaux_news),
+    )
+    # Retain the secondary call in the same attempt record. Ordinary provider
+    # errors then remain visible in both the nested news block and its envelope;
+    # valid-story coverage is computed separately below.
+    pair.attempts[MARKETAUX] = (
+        Attempt(MARKETAUX, True, value=marketaux_outcome)
+        if isinstance(marketaux_outcome, dict)
+        else Attempt(MARKETAUX, False, error=_error_dict(MARKETAUX, marketaux_outcome))
+    )
     normalizers = {
-        TRADINGVIEW: tv_news_fields,
         FINVIZ: fv_news_fields,
         YAHOO: yahoo_news_fields,
+        MARKETAUX: marketaux_news_fields,
     }
     feeds: dict[str, list[dict[str, Any]]] = {}
     for provider in NEWS_PROVIDERS:
-        attempt = pair.attempts[provider]
-        feeds[provider] = normalizers[provider](attempt.payload or {}).get("items") or []
+        if provider == MARKETAUX:
+            payload = marketaux_outcome if isinstance(marketaux_outcome, dict) else {}
+        else:
+            payload = pair.attempts[provider].payload or {}
+        feeds[provider] = normalizers[provider](payload).get("items") or []
     errors = list(pair.errors)
-    if not any(resolution.found for resolution in (tv_res, fv_res, yh_res)) and not any(
-        resolution.error for resolution in (tv_res, fv_res, yh_res)
+    if isinstance(marketaux_outcome, Exception):
+        feeds[MARKETAUX] = []
+    if not any(resolution.found for resolution in (fv_res, yh_res)) and not any(
+        resolution.error for resolution in (fv_res, yh_res)
     ):
         errors.append({
             "provider": "TAPEBASIS",
             "code": "INVALID_TICKER",
             "message": f"No supported provider could identify {ticker!r} as an instrument",
         })
-    block = merge_news(feeds, limit=limit, asked=pair.asked, errors=errors)
-    additional_errors = [error for error in errors if error not in pair.errors]
+    news_asked = list(pair.asked)
+    news_answered = list(pair.answered)
+    block = merge_news(feeds, limit=limit, asked=news_asked, errors=errors)
+    additional_errors = [
+        error for error in errors
+        if error not in pair.errors
+    ]
     block["endpoints"] = {
         FINVIZ: f"https://finviz.com/api/news/quote/{fv_res.symbol or ticker}",
         YAHOO: "query1.finance.yahoo.com/v1/finance/search",
-        TRADINGVIEW: "Marketaux news feed (via TradingView provider)",
+        MARKETAUX: "api.marketaux.com/v1/news/all",
     }
     block["provider_calls"] = {
-        "asked": list(pair.asked),
-        "answered": list(pair.answered),
+        "asked": news_asked,
+        "answered": news_answered,
         "did_not_answer": [
-            provider for provider in pair.asked if provider not in pair.answered
+            provider for provider in news_asked if provider not in news_answered
         ],
-        "coverage": pair.provider.value,
+        "coverage": block["data_provider"],
     }
     return {
         "ticker": ticker,
@@ -350,7 +395,7 @@ async def fetch_news(
         "resolutions": {
             provider: resolution.to_dict()
             for provider, resolution in (
-                (TRADINGVIEW, tv_res), (FINVIZ, fv_res), (YAHOO, yh_res)
+                (FINVIZ, fv_res), (YAHOO, yh_res)
             )
         },
     }

@@ -2,7 +2,7 @@
 
 <img src="docs/logo.svg" alt="Tapebasis" width="360">
 
-**Multiple tapes, one basis.** An MCP server that serves **TradingView**, **Finviz**, **Yahoo
+**Multiple tapes, one basis.** An MCP server that serves **Finviz**, **Yahoo
 Finance**, **StockAnalysis**, **Investing.com** and **Bloomberg** market data together, cross-checks every overlapping
 figure, and labels each response with the provider that actually produced it. Separate authenticated
 **Equibles** tools add fundamentals, ownership and licensed positioning. Beyond those dedicated tools,
@@ -28,9 +28,13 @@ undocumented upstream, a background monitor probes every endpoint and reports AP
 ordinary tool responses. Equibles is the documented exception: its own versioned, Bearer-authenticated
 REST API, its own datasets and an explicit API access contract.
 
-Each provider is fetched natively: TradingView's own scanner and chart websocket, Finviz's HTML and
+Each active provider is fetched natively: Finviz's HTML and
 JSON islands, Yahoo's chart API, StockAnalysis's quote API, Investing.com's native search and
-verified quote pages, Bloomberg's quote pages. No leg proxies
+verified quote pages, and Bloomberg's quote pages. TradingView access is fully retired. Legacy
+TradingView tool names are local disabled-compatibility handlers only. They return `NONE`, `errors: []`,
+an explicit `tradingview` status recording `TRADINGVIEW` / `NOT_ATTEMPTED`, `availability: DISABLED`
+and `attempted: false`, and do not enter requested provider scope or make another response `PARTIAL`.
+No leg proxies
 another: a provider that quietly forwards a competitor's numbers is worthless as a cross-check.
 
 Bloomberg, Investing.com and StockAnalysis are additional legs, asked like the rest, in parallel, on the same
@@ -60,13 +64,16 @@ use different share-count bases and dates; `pe_ratio` uses the ordinary comparis
 
 ## The `data_provider` contract
 
-Every tool result carries exactly one of ten values. It states **coverage**, never agreement:
+Every tool result carries a coverage label. It states **coverage**, never agreement. `TRADINGVIEW`
+is retained only as a retired compatibility label:
 
 | Value          | Meaning                                                                    |
 | -------------- | -------------------------------------------------------------------------- |
 | `ALL`          | Every provider that was asked answered. Coverage is complete for this call. |
 | `PARTIAL`      | More than one answered, but a provider that was asked produced nothing. The values are served; `errors` says why the missing leg is missing. |
-| `TRADINGVIEW`  | Only TradingView answered. Served, but **not** corroborated.               |
+| Disabled diagnostics | Not a coverage value. Legacy responses use `NONE` with `errors: []` and explicit `TRADINGVIEW` / `NOT_ATTEMPTED` local status. |
+| `MARKETAUX`    | Direct Marketaux news or entity sentiment answered. Single-source unless independently supplied news has separate coverage. |
+| `COINGECKO`    | Direct CoinGecko bitcoin market context answered. Single-source. |
 | `FINVIZ`       | Only Finviz answered. Served, but **not** corroborated.                    |
 | `YAHOO`        | Only Yahoo Finance answered. Served, but **not** corroborated.             |
 | `SA`           | Only StockAnalysis answered. Served, but **not** corroborated; US equities and ETFs only. |
@@ -93,47 +100,47 @@ The same envelope also contains:
 {
   "data_provider": "ALL",
   "verification": "MULTI_SOURCE",        // MULTI_SOURCE | SINGLE_SOURCE | UNAVAILABLE
-  "providers_answered": ["TRADINGVIEW", "FINVIZ", "YAHOO", "SA", "INVESTING", "BLOOMBERG"],
-  "notice": "Every provider asked answered (TradingView, Finviz, Yahoo Finance, StockAnalysis, Investing.com and Bloomberg). ...",   // names whichever answered
+  "providers_answered": ["FINVIZ", "YAHOO", "SA", "INVESTING", "BLOOMBERG"],
+  "notice": "Every provider asked answered (Finviz, Yahoo Finance, StockAnalysis, Investing.com and Bloomberg). ...",   // names whichever answered
   "data": { ... },                       // the reconciled payload, one value per field
   "fields": {                            // per-field provenance, never a joint label
     "price": { "source": "FINVIZ",
-               "supplied": ["TRADINGVIEW", "FINVIZ", "YAHOO", "SA", "INVESTING", "BLOOMBERG"],
-               "compared": ["TRADINGVIEW", "FINVIZ", "YAHOO", "SA", "INVESTING", "BLOOMBERG"],
+               "supplied": ["FINVIZ", "YAHOO", "SA", "INVESTING", "BLOOMBERG"],
+               "compared": ["FINVIZ", "YAHOO", "SA", "INVESTING", "BLOOMBERG"],
                "agreement": true },
     "peers": { "source": "FINVIZ", "supplied": ["FINVIZ"], "compared": [], "agreement": null } },
   "freshness": {                         // why `data` holds the value it does
-    "tradingview": "2026-11-04T00:59:53+00:00",
-    "finviz": "2026-11-04T10:42:00+00:00",
-    "yahoo": "2026-11-03T21:00:01+00:00",
-    "sa": "2026-11-03T21:00:01+00:00",      // same consolidated tape as Yahoo
-    "investing": "2026-11-04T10:40:00+00:00",   // verified regular/extended epoch-ms print
-    "bloomberg": "2026-11-04T10:27:00+00:00",   // 15 min behind, so it cannot win
+    "finviz": "2026-11-04T15:42:00+00:00",
+    "yahoo": "2026-11-04T15:39:00+00:00",
+    "sa": "2026-11-04T15:39:00+00:00",      // same consolidated tape as Yahoo
+    "investing": "2026-11-04T15:40:00+00:00",   // verified regular/extended epoch-ms print
+    "bloomberg": "2026-11-04T15:30:00+00:00",   // older than Finviz but still comparable here
     "chosen": "FINVIZ",
     "decision": "newest",                // newest | tie | no_timestamp
-    "newest_print": "2026-11-04T10:42:00+00:00",
-    "reason": "FINVIZ printed most recently (2026-11-04T10:42:00+00:00)"
+    "newest_print": "2026-11-04T15:42:00+00:00",
+    "reason": "FINVIZ printed most recently (2026-11-04T15:42:00+00:00)"
   },
   "comparisons": [                       // the actual side-by-side numbers
     { "field": "price",
-      "values": { "TRADINGVIEW": 331.9, "FINVIZ": 332.33, "YAHOO": 331.9, "SA": 331.9, "INVESTING": 332.32, "BLOOMBERG": 332.1 },
-      "match": true, "diff_pct": 0.1294, "tolerance_pct": 0.5,
-      "pairs": [ { "between": ["TRADINGVIEW", "FINVIZ"], "match": true, "diff_pct": 0.1294 }, ... ],
+      "values": { "FINVIZ": 332.33, "YAHOO": 331.9, "SA": 331.9, "INVESTING": 332.32, "BLOOMBERG": 332.1 },
+      "match": true, "diff": 0.43, "diff_pct": 0.1294, "tolerance_pct": 0.5,
+      "pairs": [ { "between": ["FINVIZ", "YAHOO"], "tv": 332.33, "fv": 331.9,
+                   "match": true, "diff": 0.43, "diff_pct": 0.1294 }, ... ],
       "chosen": "FINVIZ" }
   ],
-  "resolutions": { "TRADINGVIEW": { "symbol": "NASDAQ:AAPL", ... }, ... },
-  "sources": { "TRADINGVIEW": "scanner.tradingview.com", "FINVIZ": "...", "YAHOO": "...", "SA": "...", "INVESTING": "...", "BLOOMBERG": "..." },
-  "errors": [ { "provider": "FINVIZ", "code": "...", "message": "..." } ],
-  "warnings": [ "..." ],
+  "resolutions": { "FINVIZ": { "symbol": "AAPL", ... }, "YAHOO": { "symbol": "AAPL", ... }, ... },
+  "sources": { "FINVIZ": "...", "YAHOO": "...", "SA": "...", "INVESTING": "...", "BLOOMBERG": "..." },
+  "errors": [],
+  "warnings": [],
   "degraded": false,                     // attempted-provider drift, or an open Bloomberg circuit
-  "generated_at": "2026-11-04T10:43:02+00:00"
+  "generated_at": "2026-11-04T15:43:02+00:00"
 }
 ```
 
 **One price, and it is the newest print.** Every provider that can supply a field is asked. `data`
 holds exactly one value per compared field: the reading whose market print is newest. Providers that
 share the newest instant are the only tie-break candidates, and the documented default order
-(`FINVIZ`, `TRADINGVIEW`, `YAHOO`, `SA`, `INVESTING`, `BLOOMBERG`) picks between them; Bloomberg is last
+(`FINVIZ`, `YAHOO`, `SA`, `INVESTING`, `BLOOMBERG`) picks between them; Bloomberg is last
 precisely because its print can be structurally older, and Investing.com sits after StockAnalysis and
 before it in `PROVIDER_ORDER` and the freshness tie order. `freshness.decision` is the machine-readable
 outcome (`newest`, `tie`, `no_timestamp`), so a caller never has to parse the sentence in `reason`.
@@ -161,8 +168,7 @@ FX, `change_percent` is therefore always reported from every provider but never 
 reason in the pair. Instrument-level, not provider-level: no tolerance can make it a conflict.
 
 **A price is a print, and it carries its session.** The obvious price field goes stale as soon as the
-regular session ends: TradingView's scanner `close` stops moving while its `premarket_close` keeps
-streaming, Yahoo's `regularMarketPrice` freezes while `fulldayPrice` does not, StockAnalysis keeps
+regular session ends: Yahoo's `regularMarketPrice` freezes while `fulldayPrice` does not, StockAnalysis keeps
 the current extended print in `extended_hours`, and Investing.com selects its regular or extended
 print with that print's own epoch-ms timestamp. Each provider's live print is therefore resolved before
 anything is compared, and `stock_quote` / `stock_prices` publish the session it belongs to
@@ -172,17 +178,15 @@ against that same session's baseline, recovered from the print's own change. Inv
 `keyStatistics.prevClose`. The label follows the print
 that was served rather than a nominated leg, so a delayed feed cannot name a session the served number
 does not belong to. `stock_extended_hours` independently reads Blue Ocean overnight prints from
-TradingView's `BOATS:` socket and Yahoo's quote header. `overnight_source` names the newest eligible
+Yahoo's quote header. `overnight_source` names the newest eligible Yahoo
 print, while `overnight_readings`, `overnight_comparison` and `overnight_errors` retain provenance and
-failures. On the same overnight occurrence, the normalized change uses Yahoo's `reference_close`;
-TradingView's venue-based change is retained separately as `reported_change` and
-`reported_change_percent`. An absent or cross-occurrence reference leaves the normalized change null.
+failures. No scanner or socket is contacted. The overnight comparison contains no retired-provider
+reading. Yahoo supplies `reference_close` for that observation.
 Last night's print survives after 04:00 ET with `is_current: false`, rather than being passed off as
 the live pre-market price. `stock_quote` does not carry overnight itself; use `stock_extended_hours`.
 
-Extended-hour freshness is pairwise: Yahoo's candle time is parseable UTC ISO, StockAnalysis supplies
-`price_timestamp`, and TradingView's regular `update_time` is never attached to its separate extended
-print. Investing.com's `lastUpdateTime` dates only the regular print; extended prints use their own
+Extended-hour freshness is pairwise: Yahoo's candle time is parseable UTC ISO and StockAnalysis supplies
+`price_timestamp`. Investing.com's `lastUpdateTime` dates only the regular print; extended prints use their own
 `shown_date_time`, never the regular timestamp. An undated print therefore leaves only its own pairs `not_comparable`; a dated Yahoo/StockAnalysis
 pair can still agree. `after_hours_readings` retains each provider's price, session, timestamp, baseline
 and derived change, so the number's definition is visible beside it.
@@ -196,94 +200,100 @@ Implementation: [`reconcile.py`](src/tapebasis/reconcile.py) (fan-out + comparis
 
 ## Symbols are resolved per provider
 
-The same instrument is spelled differently by each upstream, and the differences are not mechanical:
+The active upstreams spell the same instrument differently. These examples describe only addresses
+used by active providers:
 
-| Instrument | TradingView | Finviz | Yahoo Finance | StockAnalysis | Investing.com | Bloomberg |
-| --- | --- | --- | --- | --- | --- | --- |
-| Apple | `NASDAQ:AAPL` | `AAPL` | `AAPL` | `aapl` | native search identity + `/equities/apple-computer-inc` | `AAPL:US` |
-| Gold (spot) | `OANDA:XAUUSD` | *(not carried)* | *(not carried, `XAUUSD=X` is a 404)* | *(not carried)* | *(unsupported class)* | `XAUUSD:CUR` |
-| S&P 500 | `SP:SPX` | *(indices feed only)* | `^GSPC` | *(not carried)* | *(unsupported class)* | `SPX:IND` |
-| NASDAQ-100 | `NASDAQ:NDX` | *(indices feed only)* | `^NDX` | *(not carried)* | *(unsupported class)* | `NDX:IND` |
-| WTI (spot) | `FX:USOIL` | *(not carried)* | *(not carried)* | *(not carried)* | *(unsupported class)* | *(no spot page; `CL1:COM` is a future)* |
-| WTI (front future) | `NYMEX:CL1!` | *(not carried)* | `CL=F` | *(not carried)* | *(unsupported class)* | `CL1:COM` |
-| EUR/USD | `FX:EURUSD` | *(not carried)* | `EURUSD=X` | *(not carried)* | *(unsupported class)* | `EURUSD:CUR` |
-| Bitcoin | `BITSTAMP:BTCUSD` | *(not carried)* | `BTC-USD` | *(not carried)* | *(unsupported class)* | `XBTUSD:CUR` |
+| Instrument | Finviz | Yahoo Finance | StockAnalysis | Investing.com | Bloomberg |
+| --- | --- | --- | --- | --- | --- |
+| Apple | `AAPL` | `AAPL` | `aapl` | native search identity + verified equity page | `AAPL:US` |
+| Gold (spot) | *(not carried)* | *(not carried; a futures contract is not substituted)* | *(not carried)* | *(unsupported class)* | `XAUUSD:CUR` |
+| S&P 500 | *(indices feed only)* | `^GSPC` | *(not carried)* | *(unsupported class)* | `SPX:IND` |
+| NASDAQ-100 | *(indices feed only)* | `^NDX` | *(not carried)* | *(unsupported class)* | `NDX:IND` |
+| WTI (front future) | *(not carried)* | `CL=F` | *(not carried)* | *(unsupported class)* | `CL1:COM` |
+| EUR/USD | *(not carried)* | `EURUSD=X` | *(not carried)* | *(unsupported class)* | `EURUSD:CUR` |
+| Bitcoin | *(not carried)* | `BTC-USD` | *(not carried)* | *(unsupported class)* | `XBTUSD:CUR` |
 
-Indices and commodities (gold, silver, WTI, Brent, copper, natural gas, spot and front-month
-futures) live in one instrument registry in
-[`symbols.py`](src/tapebasis/symbols.py): one row per instrument, one column per provider, a
-`None` cell stating the boundary that provider declares. Everything else resolves dynamically per
-provider, is cached for an hour, and is recorded in `resolutions` (`explicit`, `alias`, `search`,
-`normalise`, `mechanical`, `none`). Three rules keep it honest:
+Indices and commodities live in one instrument registry in
+[`symbols.py`](src/tapebasis/symbols.py). A populated provider cell supplies a native address;
+a `None` cell states that provider's boundary. Other identities resolve per provider, are cached
+for an hour, and are recorded in `resolutions` (`explicit`, `alias`, `search`, `normalise`,
+`mechanical`, `none`). Three rules keep this honest:
 
-- **The registry is addressing, never scope.** A filled cell says which ticker to ask that
-  provider for; every provider with a filled cell is still asked in parallel. A `None` cell is the
-  provider's own declared boundary, reported as `NOT_ATTEMPTED`, not a decision to skip it.
-- **A ticker is only returned if the provider can actually quote and verify it.** TradingView's symbol *search*
-  offers `OANDA:BTCUSD`, but its *scanner* has no row for it, resolution verifies against the
-  scanner and picks `BITSTAMP:BTCUSD` instead. This is also why `WTI` resolves to `FX:USOIL` and
-  not `NYSE:WTI` (W&T Offshore, an equity whose ticker happens to match), and why `WTI=F` is
-  aliased to the front-month future instead of falling into search, where it lands on `XETR:WTIF`,
-  the WisdomTree Japan ETF. Investing accepts only an unambiguous native equity/ETF identity (or an exact
-  exchange constraint), then requires its quote page to repeat the instrument id, symbol, exchange,
-  currency, class and native page path. Search-row order, a guessed slug and a same-symbol foreign
-  listing never decide identity.
-- **A missing instrument is not an outage.** `NotApplicable` becomes `NOT_ATTEMPTED`, which is
-  excluded from `errors`. "Finviz does not carry spot gold" is a structural fact, not a failure. Once
-  a provider's symbol has resolved, an empty quote is instead a visible `NO_DATA` error.
+- **The registry is addressing, never invented scope.** Every capable active provider is still
+  asked independently. A missing provider cell is `NOT_ATTEMPTED`, not a provider failure.
+- **Identity is verified at the active provider.** Yahoo search and confirmed mechanical aliases
+  supply its address. Finviz and StockAnalysis use documented US equity and ETF boundaries.
+  Investing accepts only an unambiguous native equity or ETF identity, then requires its page to
+  repeat the instrument id, symbol, exchange, currency, class and native path. An ambiguous or
+  same-symbol foreign listing is not substituted.
+- **A missing instrument is not an outage.** `NotApplicable` becomes `NOT_ATTEMPTED`, excluded
+  from ordinary attempted-provider errors. Once an active provider's symbol resolves, an empty
+  quote is a visible `NO_DATA` error.
 
-XAUUSD, for example, resolves to `OANDA:XAUUSD` for TradingView, `XAUUSD:CUR` for Bloomberg, and
-nothing for Yahoo, Finviz, StockAnalysis and Investing.com, so the response is `ALL` over the two that answered,
-served and clearly labelled, not hidden.
+Legacy registry entries for a retired provider are not quotes or live access. `resolve_tradingview`
+always returns `method: none` and an explanatory disabled note without looking up a symbol.
+`tv_access.py` likewise is a network-free guard that raises `NotApplicable` for legacy addresses.
+Its `limiter_state()` is descriptive only, with `enabled: false`; it creates no limiter or request.
 
 ---
 
 ## Tools (56)
 
-### Multi-source, every capable provider asked, answers compared
+### Compared and independently served market capabilities
 
-| Tool | Providers | Fields cross-checked |
+| Tool | Providers | Contract |
 | --- | --- | --- |
-| `stock_quote` | every provider that carries the instrument | price, change %, previous close, volume, session open/high/low, 52-w high/low, market cap status, P/E, RSI(14), average analyst target; each price carries its `session` |
-| `stock_prices` | every provider, per ticker (Investing verified equity/ETF identities; Bloomberg capped by batch) | price and change % per ticker (per-row `data_provider`, `session`) |
-| `stock_screener` | TradingView + Finviz | per-row price for the tickers both return |
-| `market_indices` | TradingView + Finviz indices feed + Yahoo | S&P 500, Dow, Nasdaq Composite, Russell 2000, VIX levels |
-| `stock_options_chain` | Finviz + Yahoo (+ TV underlying) | volume per contract, matched by strike; OI when both report it |
-| `stock_earnings` | TradingView + Finviz + Yahoo | next release date; EPS history |
-| `stock_extended_hours` | TradingView + Finviz + Yahoo + StockAnalysis | after-hours / pre-market price; TradingView + Yahoo overnight price |
-| `technical_analysis` | TradingView + Finviz + Yahoo | price, RSI(14), ATR(14), volume |
-| `stock_news` | Finviz + Yahoo (+ TradingView/Marketaux) | latest 10 unique stories, per-story consensus (same_url / same_title / similar_title); duplicates_collapsed |
-| `stock_backtest` | TradingView + Yahoo | strategy metrics run independently on each provider's OHLCV feed |
-| `stock_backtest_compare` | TradingView + Yahoo | same, plus whether both feeds pick the same winning strategy |
-| `market_snapshot` | TradingView + Yahoo | indices, major crypto, FX pairs, ETFs |
-| `combined_analysis` | TradingView + Finviz + Yahoo | underlying price; data.news merges latest 10 stories with per-story consensus |
+| `stock_quote` | every active provider that carries the instrument | price, change %, previous close, volume, session range, 52-week range, market cap status, P/E and RSI(14) when supplied; each price has its `session` |
+| `stock_prices` | every active provider, per ticker | price and change % per ticker, with independent per-row coverage and session |
+| `stock_screener` | Finviz | native US filtering, ordering and pagination; single-source, no cross-checked rows |
+| `market_indices` | Finviz indices feed + Yahoo | S&P 500, Dow, Nasdaq Composite, Russell 2000 and VIX levels |
+| `stock_options_chain` | Finviz + Yahoo | contract volume and open interest when both publish it |
+| `stock_earnings` | Finviz + Yahoo; optional guarded Equibles EPS comparison | upcoming release from Yahoo, Finviz reported history and revisions |
+| `stock_extended_hours` | Finviz + Yahoo + StockAnalysis | pre-/post-market; Yahoo-only overnight header |
+| `technical_analysis` | Finviz + Yahoo | independent observations plus explicitly disabled derived analysis; compatible price prints only |
+| `stock_news` | direct Marketaux + Finviz + Yahoo | latest unique stories, per-story provider corroboration and duplicates_collapsed |
+| `stock_backtest` | Yahoo | one strategy on Yahoo OHLCV |
+| `stock_backtest_compare` | Yahoo | local strategy leaderboard on the same Yahoo OHLCV |
+| `market_snapshot` | Yahoo | global index, crypto, FX and ETF groups, without an agreement claim |
+| `combined_analysis` | Finviz + Yahoo prices, independent news and sentiment | absent retired technical analysis and analyst targets are explicit |
 
-A provider absent from a row is absent because it has no endpoint for that capability: StockAnalysis
-carries no index, FX, crypto or foreign listing, and no provider but Finviz publishes a curated peer
-list. Those legs are `NOT_ATTEMPTED`, not errors.
+A provider absent from a row is not silently omitted: capability boundaries are `NOT_ATTEMPTED`,
+not failures. Disabled capabilities add no requested scope and do not make independent successes
+`PARTIAL`.
 
-`stock_quote` compares the average analyst target only between TradingView and Finviz at 0.1 % tolerance.
-Top-level `analyst_targets` retains separate TradingView one-year forecast and three-month rating
-analyst counts, scanner target bounds and five rating buckets. Finviz distinct firms among its visible
-rating actions stay separate from its visible-row rating distribution, which can differ from Finviz's
-displayed distinct-firm summary and leaves unfamiliar labels unclassified. Source rating rows retain
-their original transition strings alongside parsed before/after labels and targets. Each row's implied upside
-is a decimal ratio based on the newest target and only the same SSR's `lastClose`; missing targets stay
-null, and another provider's price is never borrowed. These populations are not combined, are not
-contributors to a common denominator and do not form consensus. A forecast-page failure is an auxiliary
-`analyst_forecasts` error and does not change primary quote coverage or remove scanner distributions.
-The direct `data` payload repeats provider-specific target, rating-analyst, Buy/Hold/Sell,
-visible-firm and action-row counts; each has its own source and population, null means unreported,
-and zero remains a real count. `tradingview_rating_summary` exposes the three-month analyst-rating
-total with all five buckets; `finviz_rating_summary` exposes the visible-row total with Buy, Hold,
-Sell, No Rating and Unclassified counts, plus direct Finviz Buy/Hold/Sell fields. Its `label_counts`
-also preserves exact values such as Overweight, In-line and Mkt Perform; `unlabeled_row_count`
-retains blank labels. Neither summary needs institution or analyst names, and the providers are
-never added into one recommendation total. Investing's forecast target and rating observations,
-including its Buy/Hold/Sell buckets, stay in `analyst_targets.INVESTING` and `investing_*` fields. Investing does not enter the average target comparison or another provider's
-count; its daily `investing_technical_1d` block is not `technical_analysis`.
-`combined_analysis.data` mirrors the TradingView counts, name-free summary and complete five-bucket
-distribution.
+`stock_screener` accepts `country="america"`, `"us"` or `"usa"` only. Other country values return
+the standard local disabled response: `data_provider: NONE`, `errors: []`, `availability: DISABLED`,
+and `tradingview` recording `status: DISABLED`, `provider: TRADINGVIEW`, `attempted: false`,
+`code: NOT_ATTEMPTED` and its reason. `provider_calls.not_attempted` is `["TRADINGVIEW"]`;
+`asked`, `answered` and `did_not_answer` are empty. Supported sort
+keys are exactly `market_cap`, `change`, `price`, `volume`, `dividend_yield` and `ticker`. All but
+`ticker` descend. Finviz supplies native pages up to the requested `limit`, clamped to 200, and
+`finviz_filters` remains its native filter expression. `cross_checked_rows`, `agreeing_rows` and
+`not_comparable_rows` are zero because no second ranking is requested.
+
+`stock_quote` retains separate Finviz and Investing analyst observations. Their visible firms,
+rating rows, target-estimate and rating populations are never combined or treated as consensus.
+Retired provider-prefixed compatibility keys remain null rather than being populated from another
+provider's differently measured population. Finviz rating rows preserve original transitions,
+parsed labels and target values; implied upside uses only the same Finviz response's `lastClose`.
+`combined_analysis` instead has `data.analysis: null` and an empty `analyst_targets` object.
+`unavailable_features.tradingview_technical_analysis` and
+`unavailable_features.tradingview_analyst_targets` state the absence.
+
+`stock_extended_hours` compares compatible Finviz, Yahoo and StockAnalysis pre-/post-market prints
+using per-provider sessions and timestamps. Yahoo alone supplies overnight data from
+`/v7/finance/quote?overnightPrice=true`, with its print time, occurrence and `is_current` retained.
+There is no scanner or BOATS socket request, and no retired-provider reading is synthesized.
+
+`technical_analysis` preserves the legacy `symbol`, `exchange` and `timeframe` signature. The latter
+arguments are echoed, not used to route a request. `data.analysis` is null,
+`analysis_available` is false, and `analysis_status` records `TRADINGVIEW`, `attempted: false` and
+`NOT_ATTEMPTED`. `finviz_snapshot` and `yahoo_quote` remain independently supplied observations.
+Only compatible Finviz/Yahoo prices are compared; Finviz RSI, ATR and volume stay provider-specific.
+
+`stock_backtest` and `stock_backtest_compare` run the local strategy engine on Yahoo history only.
+`stock_backtest_compare.winner_comparison.tradingview` and `.agree` are null, not claims of another
+history feed. `market_snapshot` sets per-row `agree` and top-level `all_groups_agree` to null.
 
 `stock_prices` exposes per-symbol `misses` and typed `errors`, so one failed ticker does not sink or
 silently vanish from the batch. A returned row without a usable price is `NO_DATA`, not an answer.
@@ -294,20 +304,18 @@ is explained locally. The envelope's `errors`, coverage and notice describe thos
 provider-symbol outcomes: a complete `ALL` row does not overwrite an attempted miss elsewhere in the
 batch.
 
-`stock_screener` forwards optional `finviz_filters` to narrow the TradingView-selected universe;
-`country="turkey"` is a valid TradingView market, not a fabricated invalid-argument case. Finviz
-SMA quote fields are percentage distances: numeric `sma20_pct_from`, `sma50_pct_from` and
+In quotes, Finviz SMA fields are percentage distances: numeric `sma20_pct_from`, `sma50_pct_from` and
 `sma200_pct_from` have legacy numeric `sma20`/`sma50`/`sma200` aliases and are not SMA price levels.
 `dividend_yield` is a numeric percent and `dividend_ttm` is the separate cash distribution.
-`stock_earnings` uses only TradingView or Yahoo for `next_earnings_date`, never Finviz's last
+`stock_earnings` uses only Yahoo for `next_earnings_date`, never Finviz's last
 reported quarter. Its `sections`, one-based `page` and `page_size` arguments page those same visible
 tables; the default preserves 12 quarterly rows and 200 revisions with explicit full history only on
 selection. `fundamental_series` is opt-in, `table_pages` carries counts and `has_more`, and
 `latest_quarter` stays before paging. `stock_extended_hours` judges only the same pre/post session
 and requires dated
 reads for agreement. Its overnight endpoint failures are appended to the envelope's `errors` rather
-than replacing primary-provider errors. `technical_analysis` uses the resolved TradingView symbol
-and venue rather than applying the default exchange to a bare ticker.
+than replacing primary-provider errors. `technical_analysis` retains independent active-provider
+observations and an explicit disabled-analysis status.
 
 `stock_news` merges every news-capable feed, deduplicates across providers and
 sorts newest-first. Each story names its providers, `provider_count` and
@@ -316,11 +324,11 @@ rules: same URL, same normalized headline, or at least four shared significant
 words with Jaccard ≥ 0.55. Duplicates inside one provider are counted in
 `duplicates_collapsed` and never upgrade to consensus; cross-provider agreement
 is provider corroboration, not independent editorial verification. When fewer
-than 10 unique stories exist, `count` is the real number, `shortfall_reason`
-explains why, and the list is never padded with duplicates. TradingView's leg
+than the requested unique-story limit, `count` is the real number, `shortfall_reason`
+explains why, and the list is never padded with duplicates. Direct Marketaux access
 needs `MARKETAUX_API_TOKEN`; without it `errors` attributes `NOT_CONFIGURED` to
-`MARKETAUX` and the other feeds still supply their real headlines. This feed error does not repaint the
-call's TradingView coverage as Marketaux coverage. A symbol no supported provider can identify adds
+`MARKETAUX` and the other feeds still supply their real headlines. That error does not
+repaint another feed's coverage as Marketaux coverage. A symbol no supported provider can identify adds
 `INVALID_TICKER`, which is distinct from an identified quiet news day. StockAnalysis and Bloomberg have no symbol-news
 adapter and do not contribute. Investing.com has no symbol-news adapter either. `market_sentiment`, `combined_analysis` and `stock_why_moving` embed
 the same merged block under both `data.news` and top-level `news` without re-attributing the primary
@@ -349,15 +357,34 @@ and `null` with a warning if it cannot be written.
 No other provider has an equivalent dataset, so those legs are marked `NOT_ATTEMPTED` (not an error)
 and the notice states the data is not cross-checked.
 
-### TradingView-only, served, labelled `TRADINGVIEW`, explicitly single-source
+### Disabled compatibility, Yahoo-only, and direct independent providers
+
+The legacy names and arguments remain callable. Each of these returns `data_provider: NONE`,
+`errors: []`, `availability: DISABLED`, and this explicit local status:
+
+```jsonc
+"tradingview": {
+  "status": "DISABLED", "provider": "TRADINGVIEW", "attempted": false,
+  "code": "NOT_ATTEMPTED", "reason": "..."
+},
+"provider_calls": {
+  "asked": [], "answered": [], "did_not_answer": [],
+  "not_attempted": ["TRADINGVIEW"], "coverage": "NONE"
+}
+```
+
+The disabled capability is auditable without becoming a provider error. No primary payload or
+purported crypto debate is generated:
 
 `crypto_top_movers` · `crypto_bollinger_scan` · `crypto_volume_breakout` ·
 `crypto_multi_timeframe` · `crypto_multi_agent` · `futures_market_overview` · `futures_top_movers` ·
-`futures_watchlist` · `bitcoin_market_pulse` · `egx_market_overview`
+`futures_watchlist` · `egx_market_overview`
 
-`crypto_multi_timeframe` expects a traded pair with its quote asset, for example `BTCUSDT` or
-`ETHUSDT`, rather than a bare coin name. `market_sentiment` is single-source too, but which source
-depends on the environment, see [Sentiment](#sentiment-no-api-key-required).
+`stock_backtest`, `stock_backtest_compare` and `market_snapshot` are `YAHOO` / `SINGLE_SOURCE`.
+`bitcoin_market_pulse` calls CoinGecko directly and is `COINGECKO` / `SINGLE_SOURCE`.
+`market_sentiment` is direct `MARKETAUX` or locally scored `FINVIZ`, never a retired provider label.
+The merged news block retains separate coverage. `combined_analysis` compares Finviz/Yahoo prices
+when compatible, with explicitly absent retired technical analysis and analyst targets.
 
 ### Investing-only, labelled `INVESTING`, single-source by construction
 
@@ -394,7 +421,7 @@ resolution boundaries, while a mismatch is never converted into a plausible quot
 The ordinary shared fields include session range, 52-week range, volume and `pe_ratio`. `market_cap`
 also has an Investing getter, but is structurally `not_comparable` when readings can be compared:
 share-count bases and as-of dates can differ, so no conflict or agreement is asserted. The average
-analyst target comparison remains TradingView/Finviz-only. Investing's own forecast and technical
+analyst observations remain Finviz/Investing provider-labelled populations, never a combined count. Investing's own forecast and technical
 blocks are single-source, regardless of which provider wins freshness.
 
 ### Bloomberg-only tools, labelled `BLOOMBERG`, single-source by construction
@@ -565,16 +592,17 @@ and reset metadata, never retries, and blocks new Equibles requests until reset.
 
 ## Rate limits are handled per provider
 
-Every market-comparison upstream is undocumented and rate-limited by its owner, so every request goes
-through a per-provider limiter ([`ratelimit.py`](src/tapebasis/ratelimit.py)). The documented
-Equibles API uses the same pacing mechanism but a different quota rule: no retry after its daily
+Every market-comparison upstream is undocumented and rate-limited by its owner, so each of those
+requests goes through a per-provider limiter ([`ratelimit.py`](src/tapebasis/ratelimit.py)). Direct
+Marketaux and CoinGecko requests use their own service controls. The documented
+Equibles API uses the shared pacing mechanism but a different quota rule: no retry after its daily
 allowance is exhausted.
 
 | Control | What it does |
 | --- | --- |
 | `min_interval` | Hard floor between two requests to one provider, so a 30-ticker fan-out is not a 30-request burst |
 | `max_inflight` | Bounds concurrent requests per provider |
-| shared cooldown | After a `429` (or a websocket `invalid symbol`), later callers share an exponentially growing, jittered pause. Ordinary callers wait; Bloomberg rejects promptly with `UPSTREAM_RATE_LIMIT`, and its separate failure circuit has a bounded cooldown |
+| shared cooldown | After a `429`, later callers share an exponentially growing, jittered pause. Ordinary callers wait; Bloomberg rejects promptly with `UPSTREAM_RATE_LIMIT`, and its separate failure circuit has a bounded cooldown |
 | TTL cache | Absorbs the duplicate questions an agent naturally asks in one turn |
 
 Each provider's requests share one pooled connection per event loop
@@ -582,8 +610,7 @@ Each provider's requests share one pooled connection per event loop
 every request. Pacing, not a fresh connection, is what keeps an upstream from blocking this server.
 
 Yahoo is paced slowly (1 request at a time, 1 s apart) because it starts answering `429` after a short
-burst; Bloomberg is slowest of all (10 s apart). TradingView's websocket treats `invalid symbol` /
-`resolve error` as an IP-scoped block rather than a bad ticker, for the same reason. Current limiter
+burst; Bloomberg is slowest of all (10 s apart). The retired compatibility limiter is disabled. Current limiter
 state is exposed by `tapebasis_health` and `GET /health` under `rate_limits`.
 
 Defaults are tuned per provider and overridable; see [Configuration](#configuration).
@@ -597,12 +624,12 @@ the payload always says which one ran (`provider`, `scoring`, and the top-level 
 
 | Condition | Backend | `data_provider` |
 | --- | --- | --- |
-| `MARKETAUX_API_TOKEN` set and usable | Marketaux entity sentiment (licensed) | `TRADINGVIEW` |
+| `MARKETAUX_API_TOKEN` set and usable | Direct Marketaux entity sentiment (licensed) | `MARKETAUX` |
 | no token, or Marketaux rejected/quota/outage | Finviz headlines scored locally (VADER) | `FINVIZ` |
 | neither available | labelled empty payload, `sentiment_score: null`, `sentiment_label: Unavailable` | `NONE` |
 
 Why the labels differ: the **numbers are Finviz headlines** in the local path; only the scoring is
-ours. Labelling that `TRADINGVIEW` would claim a provenance the data does not have.
+ours. Labelling that with an unrelated provider would claim a provenance the data does not have.
 
 **Local scoring** ([`sentiment.py`](src/tapebasis/sentiment.py)) is VADER (MIT, ships its own
 lexicon, no download) with a financial overlay. Plain VADER is tuned for social text and scores
@@ -627,7 +654,7 @@ unavailable and Marketaux is rejected, `sentiment_score` becomes `null`,
 Marketaux token falls back to local scoring and records the reason in
 `licensed_path_unavailable`; it does not report a neutral market.
 
-`MARKETAUX_API_TOKEN` adds licensed TradingView/Marketaux headlines into the
+`MARKETAUX_API_TOKEN` adds direct Marketaux headlines into the
 merged `stock_news` feed (typically 3 per request on the free plan). Without it
 the feed still merges Finviz + Yahoo with the same consensus and dedup rules.
 News coverage is labelled separately and missing Marketaux coverage is reported.
@@ -637,8 +664,7 @@ News coverage is labelled separately and missing Marketaux coverage is reported.
 ## Upstream change detection
 
 Every provider depends on things that can move without notice: Finviz's HTML class names and
-unversioned `/api/*` JSON islands, TradingView's scanner POST schema and chart websocket protocol,
-Yahoo's chart API shape, StockAnalysis's quote API envelope, and Investing.com's TLS-gated native
+unversioned `/api/*` JSON islands, Yahoo's chart API shape, StockAnalysis's quote API envelope, and Investing.com's TLS-gated native
 search and quote state.
 
 The monitor in [`health.py`](src/tapebasis/health.py) probes each upstream independently of the
@@ -649,8 +675,6 @@ provider code paths, except for Investing's explicitly local TLS-aware probe des
 | `finviz.indices_api` | FINVIZ | `DJI`, `SPX`, `COMP` keys present |
 | `finviz.quote_html` | FINVIZ | the snapshot table, the classification chips and the revenue-breakdown island are still in the rendered page |
 | `finviz.news_api` | FINVIZ | `html` key present |
-| `tradingview.scanner_api` | TRADINGVIEW | `totalCount` and `data[0].d` present |
-| `tradingview.symbol_search` | TRADINGVIEW | symbol search still returns `symbols` |
 | `yahoo.chart_api` | YAHOO | `chart.result[0].meta` / `.timestamp` present |
 | `yahoo.chart_fx` | YAHOO | the `EURUSD=X` resolution path still answers |
 | `yahoo.chart_crypto` | YAHOO | the `BTC-USD` resolution path still answers |
@@ -789,7 +813,7 @@ The image runs the server under `tini` as PID 1, so the container reaps the proc
 inside its namespace (`HEALTHCHECK`, `docker exec`) instead of accumulating zombies, and `docker stop`
 is a graceful SIGTERM. Compose also sets `init: true`, which covers an image built without `tini`.
 The build context ignores environment files, credentials, tests and caches. The runtime image carries
-the installed package and its coinlists, not a copy of the checkout.
+the installed package, not a copy of the checkout.
 
 ## Configuration
 
@@ -804,8 +828,6 @@ Everything is optional. See [`.env.example`](.env.example) for the full list.
 | `FINVIZ_CACHE_TTL` | `30` | Scraped-page cache lifetime (s) |
 | `FINVIZ_TIMEOUT` | `25` | finviz.com HTTP timeout (s) |
 | `FINVIZ_CHART_DIR` | `~/.tapebasis/charts` | Chart PNG output, 32 generated files retained; inline base64 is primary |
-| `TAPEBASIS_TV_MIN_INTERVAL` | `0.5` | TradingView request spacing (s) |
-| `TAPEBASIS_TV_MAX_INFLIGHT` | `2` | TradingView concurrent requests |
 | `TAPEBASIS_FINVIZ_MIN_INTERVAL` | `0.35` | Finviz request spacing (s) |
 | `TAPEBASIS_FINVIZ_MAX_INFLIGHT` | `2` | Finviz concurrent requests |
 | `TAPEBASIS_YAHOO_MIN_INTERVAL` | `1.0` | Yahoo request spacing (s) |
@@ -840,8 +862,8 @@ Everything is optional. See [`.env.example`](.env.example) for the full list.
 | `TAPEBASIS_EQUIBLES_MAX_RETRIES` | `1` | Shared-limiter metadata only; Equibles transport always requests zero retries |
 | `TAPEBASIS_EQUIBLES_CACHE_TTL` | `900` | Equibles cache lifetime (s); keyed by query and key fingerprint, never the raw key; live transcripts bypass cache |
 | `TAPEBASIS_EQUIBLES_TIMEOUT` | `30` | Equibles HTTP timeout (s) |
-| `TAPEBASIS_TV_MAX_RETRIES`, `TAPEBASIS_FINVIZ_MAX_RETRIES`, `TAPEBASIS_YAHOO_MAX_RETRIES` | `2` | Retries per provider request (the shared cooldown is not tunable) |
-| `MARKETAUX_API_TOKEN` | - | Optional. Enables licensed Marketaux news + entity sentiment |
+| `TAPEBASIS_FINVIZ_MAX_RETRIES`, `TAPEBASIS_YAHOO_MAX_RETRIES` | `2` | Retries per provider request (the shared cooldown is not tunable) |
+| `MARKETAUX_API_TOKEN` | - | Optional. Enables direct Marketaux news + entity sentiment |
 | `MARKETAUX_DAILY_BUDGET` | `90` | Marketaux request cap per day (free plan is 100) |
 
 For security, do not put the Equibles key in an MCP argument, a custom URL, application JSON or a
@@ -850,9 +872,6 @@ shared log. Set only the environment variable in the server process, use a place
 SHA-256 fingerprint rather than by the raw secret, and a failed HTTP response is
 replaced with a sanitized error message rather than echoed upstream text. Redirects are refused so a
 Bearer header cannot follow an upstream `Location` to a different origin.
-
-The legacy `TRADINGVIEW_MCP_*` variables still tune the provider-layer technical-analysis services
-while the scanner, websocket and every tool call go through the `TAPEBASIS_*` limiters above.
 
 No proxy configuration exists: every provider reaches its upstream directly.
 
@@ -863,7 +882,10 @@ No proxy configuration exists: every provider reaches its upstream directly.
    ALL         -> quote the numbers; every provider asked answered.
    PARTIAL     -> quote them, but say a provider that was asked did not answer,
                   and read `errors` for which one and why.
-   TRADINGVIEW -> quote them, but say the figure is single-source and not corroborated.
+   Legacy disabled capabilities return NONE with their local status below,
+   never a served TRADINGVIEW coverage value.
+   MARKETAUX   -> direct Marketaux sentiment, single-source; news has its own coverage.
+   COINGECKO   -> direct bitcoin pulse, single-source and not corroborated.
    FINVIZ      -> same, from the Finviz side.
    YAHOO       -> same, from the Yahoo side.
    SA          -> same, from the StockAnalysis side; US equities and ETFs only.
@@ -879,6 +901,9 @@ No proxy configuration exists: every provider reaches its upstream directly.
                   a denied dataset must not be silently omitted.
    NONE        -> say the primary value is unavailable. Do not invent one;
                   independently labelled news may still be available.
+                  With errors: [] and availability: DISABLED, read the explicit
+                  tradingview NOT_ATTEMPTED status as local disabled state,
+                  never as an attempted provider or upstream failure.
 
 2. Check degraded / warnings.
    Non-empty -> tell the user an upstream API changed or is down, and that
@@ -960,7 +985,7 @@ src/tapebasis/
 ├── sentiment.py          token-free headline scoring (VADER + finance lexicon)
 ├── symbols.py            dynamic per-provider symbol resolution + index aliases
 ├── health.py             upstream probes, fingerprints, drift state
-├── tv_access.py          typed access to TradingView's own data
+├── tv_access.py          network-free disabled compatibility guard
 ├── fv_access.py          typed access to the Finviz provider
 ├── yh_access.py          typed access to the Yahoo Finance provider
 ├── bb_access.py          typed access to bloomberg.com (delayed leg + Bloomberg-only tools)
@@ -974,31 +999,30 @@ src/tapebasis/
 ├── catalog.py            plain-data tool catalogue (providers + comparison strategy)
 ├── tools_market.py       multi-source market tools
 ├── tools_finviz.py       Finviz-only tools
-├── tools_tradingview.py  TradingView-only tools + combined_analysis
+├── tools_tradingview.py  disabled compatibility, independent direct tools + combined_analysis
 ├── tools_bloomberg.py    Bloomberg-only tools (one provider asked, so single-source)
 ├── tools_investing.py    direct verified Investing quote (no provider fallback)
 ├── tools_health.py       health + tool map
-└── providers/            provider implementations (TradingView, Finviz)
+└── providers/            active provider implementations (Finviz)
 ```
 
 ## Note on labelling
 
-Every provider is asked for its own data. TradingView quotes come from
-`scanner.tradingview.com`, its forecast page and its chart websocket; Finviz from `finviz.com` HTML and JSON islands;
+Every active provider supplies its own data. Finviz comes from `finviz.com` HTML and JSON islands;
 Yahoo from `query1.finance.yahoo.com`; StockAnalysis from `stockanalysis.com/api/quotes`; Investing.com
 from native instrument search and only its search-provided `/equities/...` or `/etfs/...` page, fetched
 with `curl_cffi`; Bloomberg
 from `bloomberg.com/quote/...` and its market board, fetched with `curl_cffi` because the site gates
 plain HTTP clients on the TLS fingerprint. Equibles comes only from its versioned authenticated REST
 API and is never a leg in the comparisons above. Nothing is proxied through another provider. `sources`
-records the primary quote upstream each leg used; the auxiliary forecast URL has its own
-`analyst_targets.TRADINGVIEW.forecast_source`; its analyst block's `source` names the scanner.
+records the primary quote upstream each active leg used. Direct Marketaux and CoinGecko responses
+retain their exact labels. Sponsor or widget text is never used as market data.
 
-Where a capability exists on only some providers, that is stated rather than simulated: options
-chains come from Finviz and Yahoo (TradingView contributes only the underlying price), backtests run
-twice on TradingView and Yahoo OHLCV, and Finviz and StockAnalysis are never asked for crypto, FX or
-commodity quotes because neither carries them. Investing.com is likewise limited to exact verified
-equity and ETF pages rather than being sent to another asset class.
+Where a capability exists on only some providers, that is stated rather than simulated: option
+chains come from Finviz and Yahoo, backtests use Yahoo OHLCV only, and Finviz and StockAnalysis are
+not asked for crypto, FX or commodity quotes because neither carries them. Investing.com is limited
+to exact verified equity and ETF pages rather than another asset class. Legacy disabled handlers
+retain their names without supplying data from those retired endpoints.
 
 ## Disclaimer
 

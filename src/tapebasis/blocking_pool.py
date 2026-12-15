@@ -1,9 +1,9 @@
 """A bounded thread pool for blocking provider work, separate from the default.
 
-Half of this server's provider layer is synchronous: TradingView's screener
-posts with ``requests`` and sleeps through its own backoff, its history path
-opens ``urllib``, the EGX and backtest services do the same, and Yahoo's options
-chain is a blocking call. Each of those has to be moved off the event loop, and
+Part of this server's provider layer is synchronous: direct Marketaux and
+CoinGecko use standard-library HTTP reads, local calculations accept supplied
+history, and Yahoo's option chain is a blocking call. Each of these paths has
+to be moved off the event loop, and
 they all used ``asyncio.to_thread``, which runs on the loop's default executor:
 twelve workers on an eight-core host, shared with everything else that thread
 pool serves.

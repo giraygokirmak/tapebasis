@@ -11,8 +11,8 @@ from tapebasis.merge_helpers import (
     fv_quote_fields,
     option_overlap,
     _option_contract_key,
-    tv_indices_fields,
-    tv_options_fields,
+    yahoo_indices_fields,
+    yahoo_options_fields,
 )
 
 
@@ -38,16 +38,27 @@ def test_finviz_indices_map_to_canonical_names():
     assert mapped["SPX"]["level"] == 7568.9
 
 
-def test_tradingview_snapshot_maps_to_canonical_names():
+def test_yahoo_indices_map_to_canonical_names():
     payload = {
         "indices": [
-            {"symbol": "^GSPC", "price": 7568.92, "change_pct": 0.36},
-            {"symbol": "^IXIC", "price": 25372.01, "change_pct": 0.83},
+            {
+                "symbol": "^GSPC",
+                "price": 7568.92,
+                "change_pct": 0.36,
+                "price_timestamp": 1793739601,
+            },
+            {
+                "symbol": "^IXIC",
+                "price": 25372.01,
+                "change_pct": 0.83,
+                "price_timestamp": 1793739601,
+            },
         ]
     }
-    mapped = tv_indices_fields(payload)["indices"]
+    mapped = yahoo_indices_fields(payload)["indices"]
     assert set(mapped) == {"SPX", "COMP"}
     assert mapped["SPX"]["level"] == 7568.92
+    assert mapped["SPX"]["source_ticker"] == "^GSPC"
 
 
 def test_finviz_news_fields_use_real_key_names():
@@ -88,41 +99,44 @@ def test_finviz_options_split_by_type():
     assert fields["puts"][0]["open_interest"] == 200
 
 
-def test_tradingview_options_use_normalised_keys():
+def test_yahoo_options_use_normalised_keys():
     payload = {
         "requested_expiry": "2026-11-04",
         "available_expiries": ["2026-11-04"],
         "underlying_price": 331.9,
         "calls": [
-            {"strike": 330, "volume": 10, "open_interest": 0, "last_price": 2.5, "iv": 0.4}
+            {
+                "strike": 330,
+                "volume": 10,
+                "open_interest": 120,
+                "last_price": 2.5,
+                "implied_volatility": 0.4,
+                "expiration": "2026-11-04",
+            }
         ],
         "puts": [],
         "call_count": 1,
         "put_count": 0,
     }
-    fields = tv_options_fields(payload)
+    fields = yahoo_options_fields(payload)
     assert fields["calls"][0]["last"] == 2.5
     assert fields["calls"][0]["iv"] == 0.4
+    assert fields["calls"][0]["open_interest"] == 120
 
 
 def test_option_rows_preserve_zero_and_missing_values():
-    fields = tv_options_fields(
+    fields = yahoo_options_fields(
         {
+            "requested_expiry": "2026-11-04",
             "calls": [
                 {
                     "strike": 100,
-                    "lastVolume": None,
                     "volume": 0,
-                    "openInterest": 0,
-                    "open_interest": 50,
-                    "iv": 0,
-                    "implied_volatility": 0.4,
+                    "open_interest": 0,
+                    "implied_volatility": 0,
                     "last_price": 0,
-                    "lastPrice": 42,
-                    "bidPrice": 0,
-                    "bid": 3,
-                    "askPrice": 0,
-                    "ask": 3,
+                    "bid": 0,
+                    "ask": 0,
                 },
                 {"strike": 101},
             ]
@@ -143,7 +157,7 @@ def test_chain_level_expiry_is_explicit_not_invented_as_a_wildcard():
 
 
 def test_option_overlap_compares_volume_and_skips_zero_open_interest():
-    tv = [
+    yahoo = [
         {
             "side": "call",
             "expiry": "2026-11-04",
@@ -161,7 +175,7 @@ def test_option_overlap_compares_volume_and_skips_zero_open_interest():
             "open_interest": 500,
         }
     ]
-    overlap = option_overlap(tv, fv)
+    overlap = option_overlap(yahoo, fv)
     assert overlap["volume_agreeing"] == 1
     # Yahoo zeroes OI on same-day expiries: a convention, not a conflict.
     assert overlap["open_interest_compared"] == 0
@@ -169,7 +183,7 @@ def test_option_overlap_compares_volume_and_skips_zero_open_interest():
 
 
 @pytest.mark.parametrize(
-    "different_field, tv_value, fv_value",
+    "different_field, yahoo_value, fv_value",
     [
         ("side", "call", "put"),
         ("expiry", "2026-11-04", "2026-11-06"),
@@ -177,13 +191,13 @@ def test_option_overlap_compares_volume_and_skips_zero_open_interest():
     ],
 )
 def test_option_overlap_never_agrees_on_a_different_contract(
-    different_field, tv_value, fv_value
+    different_field, yahoo_value, fv_value
 ):
-    tv = [{"side": "call", "expiry": "2026-11-04", "strike": 330.0, "volume": 10}]
+    yahoo = [{"side": "call", "expiry": "2026-11-04", "strike": 330.0, "volume": 10}]
     fv = [{"side": "call", "expiry": "2026-11-04", "strike": 330.0, "volume": 10}]
-    tv[0][different_field] = tv_value
+    yahoo[0][different_field] = yahoo_value
     fv[0][different_field] = fv_value
-    overlap = option_overlap(tv, fv)
+    overlap = option_overlap(yahoo, fv)
     assert overlap["matched_contracts"] == 0
     assert overlap["volume_compared"] == 0
     assert overlap["volume_agreeing"] == 0

@@ -1,14 +1,10 @@
-"""Multi-source market data tools.
+"""Finviz-only screen and independently reconciled market-data tools.
 
-Every tool here asks **every** provider that can serve the fact, TradingView,
-Finviz, Yahoo Finance, StockAnalysis, Investing.com and Bloomberg, compares the answers, and
-returns the reconciled payload with an explicit ``data_provider`` label. See
-:mod:`tapebasis.reconcile` for the rules.
-
-Providers are addressed through :mod:`tapebasis.tv_access`,
-:mod:`tapebasis.fv_access`, :mod:`tapebasis.yh_access`,
-:mod:`tapebasis.sa_access` and :mod:`tapebasis.bb_access`, which normalise the
-provider service layers. Nothing proxies another provider.
+Yahoo Finance, Finviz, StockAnalysis, Investing.com and Bloomberg are asked only
+through their own access layers. Their answers keep independent timestamps,
+provenance and partial-failure states. TradingView scanner, page, symbol-search
+and data-feed access is disabled by policy: its old compatibility state remains
+``NOT_ATTEMPTED`` and never counts as a request or supplies substitute data.
 """
 from __future__ import annotations
 
@@ -26,20 +22,19 @@ from . import (
     fv_access,
     investing_access,
     sa_access,
-    tv_access,
     yh_access,
 )
 from .analyst import rating_summary as _rating_summary
 from .freshness import parse_market_timestamp
-from .health import MONITOR
+from .health import DISABLED_PROVIDERS, MONITOR
 from .merge_helpers import (
     fv_earnings_fields,
     fv_indices_fields,
     fv_options_fields,
     fv_quote_fields,
     option_overlap,
-    tv_indices_fields,
-    tv_options_fields,
+    yahoo_indices_fields,
+    yahoo_options_fields,
 )
 from .news import NEWS_LIMIT
 from .providers_state import (
@@ -93,8 +88,13 @@ from .symbols import (
 
 #: Providers in the ordinary market fan-out. Equibles is deliberately absent:
 #: an explicit configured adapter adds it only to earnings or short interest.
-MARKET_PROVIDERS = PROVIDER_ORDER
+MARKET_PROVIDERS = tuple(p for p in PROVIDER_ORDER if p not in DISABLED_PROVIDERS)
 ALL_PROVIDERS = MARKET_PROVIDERS
+
+
+def _tradingview_disabled_reason() -> str:
+    """Return the no-network policy reason for an explicitly retired feature."""
+    return DISABLED_PROVIDERS[TRADINGVIEW]
 
 #: Read a numeric environment override without letting a typo crash the import.
 def _env_number(name: str, default: float) -> float:
@@ -216,8 +216,8 @@ async def _symbols_for(
                 error=_error_dict(INVESTING, exc),
             )
 
-    tv_res, fv_res, yh_res, iw_res = await asyncio.gather(
-        isolated_resolution(TRADINGVIEW),
+    disabled_resolution = await isolated_resolution(TRADINGVIEW)
+    fv_res, yh_res, iw_res = await asyncio.gather(
         isolated_resolution(FINVIZ),
         isolated_resolution(YAHOO),
         investing_resolution(),
@@ -227,13 +227,15 @@ async def _symbols_for(
     return {
         "query": symbol,
         "ticker": ticker,
-        "TRADINGVIEW": tv_res,
+        "TRADINGVIEW": disabled_resolution,
         "FINVIZ": fv_res,
         "YAHOO": yh_res,
         "SA": sa_res,
         "INVESTING": iw_res,
         "BLOOMBERG": bb_res,
-        "resolutions": _resolution_block(tv_res, fv_res, yh_res, sa_res, iw_res, bb_res),
+        "resolutions": _resolution_block(
+            disabled_resolution, fv_res, yh_res, sa_res, iw_res, bb_res
+        ),
     }
 
 
@@ -252,11 +254,50 @@ def _bloomberg_resolution(symbol: str) -> Resolution:
     return bb_access.resolve_bloomberg(symbol)
 
 
+def _unverified_equity_requires_bloomberg(bb_res: Resolution) -> bool:
+    """Whether only an unverified mechanical Bloomberg equity slug remains."""
+    return (
+        bb_res.method == "mechanical"
+        and bb_res.symbol is not None
+        and bb_res.venue == "US"
+        and not bb_res.asset_class
+    )
+
+
+def _bloomberg_quote_admitted(resolved: dict[str, Resolution]) -> bool:
+    """Whether explicit, registry or independently identified Bloomberg may be asked."""
+    bb_res = resolved["BLOOMBERG"]
+    if not bb_res.found:
+        return False
+    if not _unverified_equity_requires_bloomberg(bb_res):
+        return True
+    return any(
+        resolved[provider].found
+        for provider in (YAHOO, FINVIZ, INVESTING)
+    )
+
+
+def _provider_call_audit(errors: list[dict[str, Any]]) -> dict[str, Any]:
+    """Return requested resolution failures and the retired local compatibility state."""
+    from .reconcile import provider_sort_key
+
+    asked = sorted({
+        error["provider"] for error in errors if error.get("code") != "INVALID_TICKER"
+    }, key=provider_sort_key)
+    return {
+        "asked": asked,
+        "answered": [],
+        "did_not_answer": asked,
+        "not_attempted": [TRADINGVIEW],
+        "coverage": DataProvider.NONE.value,
+    }
+
+
 def _is_fx(*resolutions: Any) -> bool:
     """True when any provider resolved the instrument to a currency pair.
 
-    TradingView says ``forex``, Yahoo says ``currency``, Finviz never carries
-    one. Any positive is enough: the day-change question is structural, not
+    Yahoo says ``currency`` and Finviz never carries one. Any positive native
+    classification is enough: the day-change question is structural, not
     provider-specific.
     """
     return any(
@@ -279,26 +320,18 @@ def _utc_now() -> datetime:
 
 
 def _session_now(
-    tv: dict[str, Any], yh: dict[str, Any], now: datetime | None = None
+    yh: dict[str, Any], now: datetime | None = None
 ) -> str | None:
-    """Which session the instrument is in right now, from what the legs said.
-
-    TradingView's scanner names its session directly, so it is preferred: it is
-    a statement rather than an inference. Yahoo's payload is next, and its print
-    times are the fallback, because a block that exists but is hours old answers
-    "which session was that" rather than "which session is this".
+    """Return the current session supported by Yahoo's own print timestamps.
 
     Args:
-        tv: The TradingView leg's payload.
-        yh: The Yahoo leg's payload.
+        yh: Yahoo's extended-session payload, shaped by its independent adapter.
+        now: Optional response clock used to reject stale observations.
 
     Returns:
-        ``pre_market``, ``regular``, ``post_market``, ``overnight``, or ``None``
-        when no leg said anything usable.
+        ``pre_market``, ``regular``, ``post_market`` or ``None`` when the payload
+        supplies no current observation. No scanner statement is consulted.
     """
-    named = _SESSION_NAMES.get(str(tv.get("current_session") or "").lower())
-    if named:
-        return named
     # Yahoo's newest block tells us which window last had a print.
     newest: tuple[str, Any] = (None, None)
     for key, name in (
@@ -318,7 +351,7 @@ def _session_now(
                 # window. Do not report whether it is open or closed.
                 return None
         return newest[0]
-    return market_session(parse_market_timestamp(tv.get("regular_close_time")))
+    return None
 
 
 def _shape_overnight(block: dict[str, Any] | None) -> dict[str, Any] | None:
@@ -526,10 +559,8 @@ def _quote_specs(*, spot_fx: bool = False) -> tuple[FieldSpec, ...]:
             bb_get=lambda p: p.get("week_52_low"),
             tolerance_pct=0.5,
         ),
-        # Both quote routes publish the same arithmetic mean with different
-        # precision. Their analyst counts deliberately do not join this spec:
-        # TradingView separates forecast and rating populations, and Finviz's
-        # figure counts distinct firms from a shorter visible row set.
+        # Finviz keeps its target estimate separate from visible rating firms.
+        # The inactive compatibility getter supplies no forecast observation.
         FieldSpec(
             "price_target_average",
             lambda p: p.get("price_target_average"),
@@ -577,16 +608,13 @@ def _quote_specs(*, spot_fx: bool = False) -> tuple[FieldSpec, ...]:
             max_skew_seconds=SKEW_LIMIT_SECONDS,
             session_boundary=True,
             max_age_seconds=MAX_SESSION_AGE_SECONDS,
-            # Spot FX has no exchange session, so there is nothing for the
-            # number to be. Measured live: Yahoo reports 0 for every pair while
-            # TradingView reports its own tick count, which the 1 % tolerance
-            # scored as a 100 % conflict on every FX quote asked for.
+            # Spot FX has no exchange session or consolidated volume, so a
+            # provider's tick count is not equivalent to a share turnover.
             not_comparable_reason=_FX_VOLUME_REASON if spot_fx else None,
         ),
-        # The session's own high and low. Every price feed here publishes them
-        # and none of the tools did: TradingView returned them on each scanner
-        # row, Yahoo on each chart ``meta``, StockAnalysis and Bloomberg on
-        # their quote endpoints. A session range is a high-water mark for the
+        # Yahoo publishes the session high and low in chart ``meta``;
+        # StockAnalysis and Bloomberg expose them on their quote endpoints.
+        # A session range is a high-water mark for the
         # day, so it is session-relative exactly like volume: two prints from
         # different sessions are two different ranges, not a disagreement.
         FieldSpec(
@@ -615,7 +643,7 @@ def _quote_specs(*, spot_fx: bool = False) -> tuple[FieldSpec, ...]:
             session_boundary=True,
             max_age_seconds=MAX_SESSION_AGE_SECONDS,
         ),
-        # The open is reported by TradingView, Yahoo and StockAnalysis; Finviz's
+        # The open is reported by Yahoo and StockAnalysis. Finviz's
         # snapshot has no Open row and Bloomberg's page carries it only
         # sometimes, so the getters are absent for those two rather than reading
         # ``None`` from a field that was never asked for.
@@ -633,18 +661,14 @@ def _quote_specs(*, spot_fx: bool = False) -> tuple[FieldSpec, ...]:
     )
 
 
-def _analyst_target_blocks(
-    pair: Pair, tv_forecast: dict[str, Any] | None
-) -> dict[str, dict[str, Any]]:
-    """Return provider-labelled analyst data without equating count populations.
+def _analyst_target_blocks(pair: Pair) -> dict[str, dict[str, Any]]:
+    """Return independent Finviz and Investing analyst populations separately.
 
-    TradingView's scanner supplies the target average and range, rating mean,
-    rating total and five rating buckets. Its supplementary forecast-SSR reader
-    supplies the number of analysts offering a one-year target. The scanner's
-    rating total never becomes a target-estimate count.
+    Retired TradingView scanner and forecast pages contribute nothing and are
+    not replaced with another provider's differently measured observations.
 
-    Finviz exposes its shorter list's distinct visible rating firms, not either
-    TradingView population. Its rating distribution counts visible rows, not
+    Finviz exposes its shorter list's distinct visible rating firms and does not
+    borrow another provider's population. Its distribution counts visible rows, not
     distinct firms, and its unclassified labels remain distinct from Hold.
     Its source rows retain their original rating and target strings alongside
     parsed transitions. Each row's upside uses only the same SSR's lastClose.
@@ -655,38 +679,6 @@ def _analyst_target_blocks(
     mirror those blocks without comparing populations or claiming corroboration.
     """
     blocks: dict[str, dict[str, Any]] = {}
-    if pair.tv.payload is not None:
-        quote = pair.tv.payload
-        forecast = tv_forecast or {}
-        blocks[TRADINGVIEW] = {
-            "currency": quote.get("currency"),
-            "price_target_average": quote.get("price_target_average"),
-            "price_target_low": quote.get("price_target_low"),
-            "price_target_high": quote.get("price_target_high"),
-            "price_target_estimate_count": forecast.get("price_target_estimates_num"),
-            "price_target_period": "1 year",
-            "rating_analyst_count": quote.get("recommendation_total"),
-            "rating_buy_count": quote.get("recommendation_over"),
-            "rating_hold_count": quote.get("recommendation_hold"),
-            "rating_sell_count": (
-                quote.get("recommendation_under") + quote.get("recommendation_sell")
-                if isinstance(quote.get("recommendation_under"), (int, float))
-                and isinstance(quote.get("recommendation_sell"), (int, float))
-                else None
-            ),
-            "rating_period": "past 3 months",
-            "mean_recommendation": quote.get("recommendation_mark"),
-            "rating_distribution": {
-                "strong_buy": quote.get("recommendation_buy"),
-                "buy": quote.get("recommendation_over"),
-                "hold": quote.get("recommendation_hold"),
-                "sell": quote.get("recommendation_under"),
-                "strong_sell": quote.get("recommendation_sell"),
-            },
-            "rating_distribution_method": "scanner_rating_buckets",
-            "source": "scanner.tradingview.com",
-            "forecast_source": forecast.get("source"),
-        }
     if pair.fv.payload is not None:
         quote = pair.fv.payload
         targets = quote.get("analyst_targets") or {}
@@ -725,27 +717,20 @@ def _analyst_target_blocks(
 def _analyst_summary(blocks: dict[str, dict[str, Any]]) -> dict[str, Any]:
     """Return provider-scoped analyst counts and name-free rating summaries.
 
-    Each count keeps the population it describes. TradingView's one-year target
-    contributors and its past-three-month rating contributors are separate;
-    Finviz's visible rating firms and action rows are separate again. The two
-    summaries expose every supplied rating category directly under ``data``,
-    without needing institution or analyst names. A missing observation stays
-    null instead of becoming zero or another population's total.
+    Each count keeps the population it describes. Finviz's visible rating firms
+    and action rows are distinct from Investing's analyst populations. No
+    cross-provider total or uniform target-estimate population is inferred.
+    The TradingView summary keys stay explicitly null after its retirement.
     """
-    tv = blocks.get(TRADINGVIEW) or {}
     fv = blocks.get(FINVIZ) or {}
     iw = blocks.get(INVESTING) or {}
     return {
-        "tradingview_price_target_estimate_count": tv.get("price_target_estimate_count"),
-        "tradingview_rating_analyst_count": tv.get("rating_analyst_count"),
-        "tradingview_rating_buy_count": tv.get("rating_buy_count"),
-        "tradingview_rating_hold_count": tv.get("rating_hold_count"),
-        "tradingview_rating_sell_count": tv.get("rating_sell_count"),
-        "tradingview_rating_summary": _rating_summary(
-            tv,
-            count_key="rating_analyst_count",
-            population="past_three_month_rating_analysts",
-        ),
+        "tradingview_price_target_estimate_count": None,
+        "tradingview_rating_analyst_count": None,
+        "tradingview_rating_buy_count": None,
+        "tradingview_rating_hold_count": None,
+        "tradingview_rating_sell_count": None,
+        "tradingview_rating_summary": None,
         "finviz_rating_firm_count": fv.get("rating_firm_count"),
         "finviz_rating_action_count": fv.get("rating_action_count"),
         "finviz_rating_summary": _rating_summary(
@@ -775,9 +760,9 @@ def _analyst_summary(blocks: dict[str, dict[str, Any]]) -> dict[str, Any]:
 async def stock_quote(symbol: str) -> dict[str, Any]:
     """Quote and fundamentals for one instrument, asked of every capable provider.
 
-    Each provider is asked independently and natively: TradingView's scanner,
-    Finviz's quote page, Yahoo's chart API, StockAnalysis's quote API,
-    Investing's native search and identity-verified quote page, and Bloomberg's
+    Each provider is asked independently and natively: Finviz's quote page,
+    Yahoo's chart API, StockAnalysis's quote API, Investing's native search and
+    identity-verified quote page, and Bloomberg's
     quote page, in parallel. Nothing proxies another, so the
     cross-check is real. Price, change, previous close, the session's own
     open/high/low, the 52-week range, P/E, RSI, volume and the average analyst
@@ -809,10 +794,9 @@ async def stock_quote(symbol: str) -> dict[str, Any]:
     single-source extras, and ordinary stock ``lastClose`` is never promoted to
     a previous close. Its search or page failures are isolated provider errors.
 
-    Symbols are resolved dynamically per provider, so ``XAUUSD`` reaches
-    TradingView as ``OANDA:XAUUSD``, Yahoo as ``XAUUSD=X``, Bloomberg as
-    ``XAUUSD:CUR``, and Finviz and StockAnalysis are told they do not carry spot
-    gold; Investing likewise does not substitute its commodity listing.
+    Symbols are resolved dynamically per active provider. Yahoo, Finviz and
+    StockAnalysis carry no spot gold, while Bloomberg resolves ``XAUUSD`` to
+    ``XAUUSD:CUR``. Investing likewise does not substitute its commodity listing.
 
     Args:
         symbol: Anything the instrument is commonly called (``AAPL``, ``BRK.B``,
@@ -824,14 +808,12 @@ async def stock_quote(symbol: str) -> dict[str, Any]:
         asked provider failed, one provider name when only that provider
         answered, or ``NONE`` when no provider did. ``resolutions``
         records how each provider's ticker was derived. ``analyst_targets``
-        retains each provider's own target, analyst-count scope, rating
+        retains each active provider's own target, analyst-count scope, rating
         distribution and, for Finviz, the visible rating actions used to derive
-        its distinct firm count. Name-free ``data`` summaries return TradingView's
-        three-month analyst total and Finviz's visible-action total with every
-        supplied rating class and exact final-label count, never one combined
-        cross-provider total. Finviz row transitions and same-SSR implied
-        upside are retained. A failed forecast page adds a capability-tagged
-        error without changing the primary quote's coverage. ``session`` names
+        its distinct firm count. Name-free ``data`` summaries keep retired
+        TradingView counts explicitly null and report Finviz's visible-action
+        and Investing's distinct populations without combining them. Finviz row
+        transitions and same-SSR implied upside are retained. ``session`` names
         the window the served ``price`` printed in (``pre_market``, ``regular``,
         ``post_market`` or ``overnight``), and it is taken from the winning
         provider's own print rather than from another leg's label, so a delayed
@@ -839,38 +821,37 @@ async def stock_quote(symbol: str) -> dict[str, Any]:
     """
     resolved = await _symbols_for(symbol, include_investing=True)
     ticker = strip_exchange(resolved["ticker"]).upper()
-    tv_res = resolved["TRADINGVIEW"]
     fv_res = resolved["FINVIZ"]
     yh_res = resolved["YAHOO"]
     sa_res = resolved["SA"]
     iw_res = resolved["INVESTING"]
     bb_res = resolved["BLOOMBERG"]
-    proven = (tv_res, yh_res, iw_res)
-    if not any(resolution.found for resolution in proven):
-        # Mechanical US slugs are fetch addresses, not identification evidence.
-        # A search or transport failure must remain its own provider error rather
-        # than being collapsed into an unsupported ticker by this gate.
+    bloomberg_identity_known = bb_res.found and not _unverified_equity_requires_bloomberg(bb_res)
+    if not any(resolution.found for resolution in (yh_res, iw_res)) and not bloomberg_identity_known:
+        # Normalized fetch addresses are not identification evidence. A search
+        # or transport failure remains its own provider error rather than being
+        # collapsed into an unsupported ticker by this gate. Known Bloomberg
+        # registry instruments and explicit ids remain independently admissible.
         resolution_errors = [
-            resolution.error for resolution in proven + (fv_res, sa_res)
+            resolution.error for resolution in (yh_res, fv_res, iw_res, bb_res, sa_res)
             if resolution.error
         ]
         errors = resolution_errors or [{
             "provider": "TAPEBASIS",
             "code": "INVALID_TICKER",
-            "message": f"No supported provider could identify {symbol!r}; no Bloomberg URL was guessed",
+            "message": f"No active provider could identify {symbol!r}; no ticker was guessed",
         }]
         return envelope(
             None,
             provider=DataProvider.NONE,
             errors=errors,
-            extra={"symbol": ticker, "resolutions": resolved["resolutions"]},
+            extra={
+                "symbol": ticker,
+                "resolutions": resolved["resolutions"],
+                "providers_answered": [],
+                "provider_calls": _provider_call_audit(errors),
+            },
         )
-
-    async def tv_call() -> dict[str, Any]:
-        tv_res.require()
-        # The scanner row is TradingView's own quote and carries open/high/low,
-        # volume, the 52-week range and fundamentals in one request.
-        return await tv_access.quote(tv_res.symbol)
 
     async def fv_call() -> dict[str, Any]:
         fv_res.require()
@@ -917,85 +898,20 @@ async def stock_quote(symbol: str) -> dict[str, Any]:
             raise
         return data
 
-    async def forecast_call() -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
-        """Read forecast counts without turning a supplement into quote coverage.
-
-        Returns the TradingView forecast payload and any typed, capability-tagged
-        failure. An unresolvable instrument has no forecast page to ask for and
-        needs no error. Other providers' analyst figures never substitute for a
-        failed TradingView page.
-        """
-        if not tv_res.found:
-            return None, None
-        try:
-            return await tv_access.analyst_forecasts(tv_res.symbol), None
-        except Exception as exc:  # noqa: BLE001 - the primary quote remains useful
-            error = _error_dict(TRADINGVIEW, exc)
-            error["detail"] = {
-                **(error.get("detail") or {}),
-                "capability": "analyst_forecasts",
-            }
-            return None, error
-
     # The last two quote legs are named rather than positional: both are optional
     # in ``ask`` and swapping them would mislabel every reading in the response.
-    # Forecast data has its own error channel and does not change pair coverage.
-    pair, (tv_forecast, forecast_error) = await asyncio.gather(
-        ask(
-            tv_call, fv_call, yh_call, bb_fn=bb_call, sa_fn=sa_call,
-            investing_fn=investing_call,
-        ),
-        forecast_call(),
+    # Retired TradingView quote and forecast calls are absent, not failures.
+    # Pass only resolved providers: a normalized address is an address, not
+    # proof from another provider. A guessed Bloomberg equity stays out of
+    # scope until native search, a registry or an explicit Bloomberg id admits it.
+    pair = await ask(
+        None,
+        fv_call if fv_res.found else None,
+        yh_call if yh_res.found or yh_res.error else None,
+        bb_fn=bb_call if bb_res.error or _bloomberg_quote_admitted(resolved) else None,
+        sa_fn=sa_call if sa_res.found or sa_res.error else None,
+        investing_fn=investing_call if iw_res.found or iw_res.error else None,
     )
-
-    def tv_norm(payload: dict[str, Any]) -> dict[str, Any]:
-        live = live_print(TRADINGVIEW, payload)
-        return {
-            "price": live["price"],
-            "change_percent": live["change_percent"],
-            "previous_close": live["reference_close"] or payload.get("prev_close_price"),
-            "week_52_high": payload.get("price_52_week_high"),
-            "week_52_low": payload.get("price_52_week_low"),
-            "pe_ratio": payload.get("price_earnings_ttm"),
-            "rsi_14": payload.get("RSI"),
-            "atr_14": payload.get("ATR"),
-            "volume": payload.get("volume"),
-            "beta": payload.get("beta_1_year"),
-            "currency": payload.get("currency"),
-            "exchange": payload.get("exchange"),
-            "price_timestamp": payload.get("update_time"),
-            "description": payload.get("description"),
-            "sector": payload.get("sector"),
-            "market_cap": payload.get("market_cap_basic"),
-            "price_target_estimate_count": (tv_forecast or {}).get("price_target_estimates_num"),
-            "rating_analyst_count": payload.get("recommendation_total"),
-            "rating_buy_count": payload.get("recommendation_over"),
-            "rating_hold_count": payload.get("recommendation_hold"),
-            "rating_sell_count": (
-                payload.get("recommendation_under") + payload.get("recommendation_sell")
-                if isinstance(payload.get("recommendation_under"), (int, float))
-                and isinstance(payload.get("recommendation_sell"), (int, float))
-                else None
-            ),
-            "industry": payload.get("industry"),
-            "dividend_yield": payload.get("dividends_yield_current"),
-            "eps_ttm": payload.get("earnings_per_share_basic_ttm"),
-            "price_target_average": payload.get("price_target_average"),
-            # The scanner returns the session's own open/high/low on every
-            # quote request. They were requested and then dropped, so the day
-            # range had to be inferred from another provider or lost.
-            "day_open": payload.get("open"),
-            "day_high": payload.get("high"),
-            "day_low": payload.get("low"),
-            # ``update_mode`` is the scanner's own statement of how fresh this
-            # feed is (``delayed_streaming_900`` = 15 minutes, ``streaming`` =
-            # live). Without it a caller cannot tell a delayed read from a live
-            # one, which is exactly the distinction Bloomberg's
-            # ``exchange_delay`` already exposes for its leg.
-            "feed_mode": payload.get("update_mode"),
-            "instrument_type": payload.get("type"),
-            "instrument_subtype": payload.get("subtype"),
-        }
 
     def fv_norm(payload: dict[str, Any]) -> dict[str, Any]:
         shaped = fv_quote_fields(payload)
@@ -1139,16 +1055,13 @@ async def stock_quote(symbol: str) -> dict[str, Any]:
             "is_exchange_delayed": payload.get("is_exchange_delayed"),
         }
 
-    # Which session ``data.price`` is a print from. Derived from the winning
-    # provider's own print, not from TradingView's label: the scanner states a
-    # session, but its feed can be 15 minutes delayed, so at 09:34 ET it still
-    # said ``pre_market`` while the served print was a regular-session one. A
-    # row that names the wrong session is worse than one that names none, so the
-    # label follows the number the caller actually reads.
+    # Which session ``data.price`` is a print from. It is derived from the
+    # winning provider's own print, never borrowed from another provider's
+    # session label or clock. A row that names the wrong session is worse than
+    # one that names none, so the label follows the number the caller reads.
     served_sessions: dict[str, str | None] = {}
     served_fields: dict[str, str | None] = {}
     for label, payload in (
-        (TRADINGVIEW, pair.tv.payload),
         (FINVIZ, pair.fv.payload),
         (YAHOO, pair.yh.payload),
         (SA, pair.sa.payload),
@@ -1168,9 +1081,8 @@ async def stock_quote(symbol: str) -> dict[str, Any]:
         # volume it never accumulates) are reported from every provider but never
         # compared. Everything else is compared.
         specs=_quote_specs(
-            spot_fx=_is_fx(tv_res, fv_res, yh_res, sa_res, iw_res, bb_res)
+            spot_fx=_is_fx(fv_res, yh_res, sa_res, iw_res, bb_res)
         ),
-        tv_norm=tv_norm,
         fv_norm=fv_norm,
         yh_norm=yh_norm,
         sa_norm=sa_norm,
@@ -1183,7 +1095,6 @@ async def stock_quote(symbol: str) -> dict[str, Any]:
         # that needs a reference clock for the frozen-feed ceiling.
         now=datetime.now(timezone.utc),
         sources={
-            TRADINGVIEW: "scanner.tradingview.com",
             FINVIZ: f"https://finviz.com/stock?t={fv_res.symbol or to_finviz(ticker)}"
             if fv_res.found
             else "not carried by Finviz",
@@ -1203,26 +1114,21 @@ async def stock_quote(symbol: str) -> dict[str, Any]:
         extra={
             "symbol": ticker,
             "resolutions": resolved["resolutions"],
-            "analyst_targets": _analyst_target_blocks(pair, tv_forecast),
+            "analyst_targets": _analyst_target_blocks(pair),
         },
-        additional_errors=[forecast_error] if forecast_error else [],
         **_health({"providers": pair.asked}),
     )
     # The NONE contract keeps ``data`` empty: analyst keys that would all be
     # null must not turn an unanswered quote into a populated payload.
     if result.get("data"):
-        blocks = _analyst_target_blocks(pair, tv_forecast)
+        blocks = _analyst_target_blocks(pair)
         data = dict(result["data"])
         summary = _analyst_summary(blocks)
         data.update(summary)
         for name, observation in summary.items():
-            if observation is None:
+            if observation is None or name.startswith("tradingview_"):
                 continue
-            source = (
-                TRADINGVIEW if name.startswith("tradingview_")
-                else INVESTING if name.startswith("investing_")
-                else FINVIZ
-            )
+            source = INVESTING if name.startswith("investing_") else FINVIZ
             result.setdefault("fields", {})[name] = field_source(source, supplied=[source])
         result["data"] = data
 
@@ -1316,9 +1222,9 @@ def _batch_error_map(
 async def stock_prices(tickers: str | list[str]) -> dict[str, Any]:
     """Prices for several instruments at once, from every provider that carries them.
 
-    Each ticker is resolved per provider and looked up natively: TradingView's
-    scanner, Finviz's screener, Yahoo's chart API, StockAnalysis's quote API,
-    Bloomberg's quote page and Investing.com's native search and verified quote
+    Each active ticker is resolved per provider and looked up natively: Finviz's
+    screener, Yahoo's chart API, StockAnalysis's quote API, Bloomberg's quote
+    page and Investing.com's native search and verified quote
     page. The per-row ``data_provider`` says whether that
     particular ticker was answered by every provider asked for that ticker,
     by some of them, by one, or by none; envelope coverage is PARTIAL when
@@ -1371,19 +1277,9 @@ async def stock_prices(tickers: str | list[str]) -> dict[str, Any]:
         )
     }
 
-    tv_tickers = [
-        r["TRADINGVIEW"].symbol
-        for r in resolved.values()
-        if r["TRADINGVIEW"].found
-    ]
     fv_symbols = [
         r["FINVIZ"].symbol for r in resolved.values() if r["FINVIZ"].found
     ]
-    async def tv_call() -> dict[str, Any]:
-        if not tv_tickers:
-            raise NotApplicable(TRADINGVIEW, "no TradingView symbol resolved")
-        return {"rows": await tv_access.quotes(tv_tickers)}
-
     async def fv_call() -> dict[str, Any]:
         if not fv_symbols:
             raise NotApplicable(FINVIZ, "Finviz carries none of these instruments")
@@ -1438,9 +1334,7 @@ async def stock_prices(tickers: str | list[str]) -> dict[str, Any]:
         return {"rows": rows, "misses": misses, "errors": errors}
 
     bb_symbols = [
-        symbol
-        for symbol in requested
-        if resolved[symbol]["BLOOMBERG"].found
+        symbol for symbol in requested if _bloomberg_quote_admitted(resolved[symbol])
     ]
     bb_asked = bb_symbols[:BLOOMBERG_BATCH_MAX]
     bb_skipped = bb_symbols[BLOOMBERG_BATCH_MAX:]
@@ -1590,13 +1484,12 @@ async def stock_prices(tickers: str | list[str]) -> dict[str, Any]:
         return {"rows": rows, "misses": misses, "errors": errors}
 
     pair = await ask(
-        tv_call, fv_call, yh_call, bb_fn=bb_call, sa_fn=sa_call,
+        None, fv_call, yh_call, bb_fn=bb_call, sa_fn=sa_call,
         investing_fn=investing_call,
     )
 
     from .reconcile import DEFAULT_ORDER, _resolved_label, compare_values
 
-    tv_rows = (pair.tv.payload or {}).get("rows") or {}
     fv_rows = (pair.fv.payload or {}).get("rows") or {}
     yh_rows = (pair.yh.payload or {}).get("rows") or {}
     sa_rows = (pair.sa.payload or {}).get("rows") or {}
@@ -1621,9 +1514,7 @@ async def stock_prices(tickers: str | list[str]) -> dict[str, Any]:
                 or resolved[symbol][provider].error is not None
             ):
                 continue
-            if provider == TRADINGVIEW:
-                asked.add(provider)
-            elif provider == FINVIZ:
+            if provider == FINVIZ:
                 asked.add(provider)
             elif provider == YAHOO:
                 asked.add(provider)
@@ -1634,7 +1525,11 @@ async def stock_prices(tickers: str | list[str]) -> dict[str, Any]:
                 or resolved[symbol][INVESTING].error is not None
             ):
                 asked.add(provider)
-            elif provider == BLOOMBERG and symbol in bb_asked:
+            elif (
+                provider == BLOOMBERG
+                and _bloomberg_quote_admitted(resolved[symbol])
+                and symbol in bb_asked
+            ):
                 if symbol not in budget_cutoffs:
                     asked.add(provider)
         return [provider for provider in ALL_PROVIDERS if provider in asked]
@@ -1661,6 +1556,10 @@ async def stock_prices(tickers: str | list[str]) -> dict[str, Any]:
                 and resolved[symbol][provider].found
                 and not (
                     provider == BLOOMBERG
+                    and not _bloomberg_quote_admitted(resolved[symbol])
+                )
+                and not (
+                    provider == BLOOMBERG
                     and (
                         symbol in bb_skipped
                         or symbol in budget_cutoffs
@@ -1668,29 +1567,23 @@ async def stock_prices(tickers: str | list[str]) -> dict[str, Any]:
                 )
             ):
                 row_failures[symbol][provider] = batch_errors[symbol]
-        if provider not in (TRADINGVIEW, FINVIZ):
+        if provider != FINVIZ:
             continue
-        rows = tv_rows if provider == TRADINGVIEW else fv_rows
         for symbol in requested:
             entry = resolved[symbol]
             if not entry[provider].found or symbol in row_failures[symbol]:
                 continue
-            if provider == TRADINGVIEW:
-                found = bool(tv_rows.get(strip_exchange(entry[provider].symbol or "")))
-            else:
-                found = bool(
-                    fv_rows.get(entry[provider].symbol or "")
-                    or fv_rows.get(to_finviz(symbol))
-                )
+            found = bool(
+                fv_rows.get(entry[provider].symbol or "")
+                or fv_rows.get(to_finviz(symbol))
+            )
             if not found:
-                label = "TradingView" if provider == TRADINGVIEW else "Finviz"
                 row_failures[symbol][provider] = _batch_no_data(
-                    provider, symbol, f"no {label} row returned for {symbol}"
+                    provider, symbol, f"no Finviz row returned for {symbol}"
                 )
     out_rows: list[dict[str, Any]] = []
     for symbol in requested:
         entry = resolved[symbol]
-        tv_row = tv_rows.get(strip_exchange(entry["TRADINGVIEW"].symbol or ""))
         fv_row = fv_rows.get(entry["FINVIZ"].symbol or "") or fv_rows.get(
             to_finviz(symbol)
         )
@@ -1698,16 +1591,6 @@ async def stock_prices(tickers: str | list[str]) -> dict[str, Any]:
         sa_row = sa_rows.get(symbol)
         iw_row = iw_rows.get(symbol)
         readings: dict[str, dict[str, Any]] = {}
-        if tv_row:
-            readings[TRADINGVIEW] = _live_reading(
-                TRADINGVIEW,
-                {
-                    "volume": tv_row.get("volume"),
-                    "company": tv_row.get("description"),
-                    "price_timestamp": tv_row.get("update_time"),
-                },
-                tv_row,
-            )
         if fv_row:
             readings[FINVIZ] = _live_reading(
                 FINVIZ,
@@ -1801,10 +1684,19 @@ async def stock_prices(tickers: str | list[str]) -> dict[str, Any]:
             provider: (
                 row_failures[symbol][provider]["message"]
                 if provider in row_failures[symbol]
-                else (entry[provider].note or "no ticker")
+                else (
+                    "unverified mechanical Bloomberg equity id was not requested"
+                    if entry[provider].found
+                    else entry[provider].note or "no ticker"
+                )
             )
             for provider in ALL_PROVIDERS
-            if not entry[provider].found or provider in row_failures[symbol]
+            if not entry[provider].found
+            or provider in row_failures[symbol]
+            or (
+                provider == BLOOMBERG
+                and not _bloomberg_quote_admitted(entry)
+            )
         }
         if symbol in bb_skipped or symbol in budget_cutoffs:
             misses[BLOOMBERG] = (
@@ -1847,7 +1739,7 @@ async def stock_prices(tickers: str | list[str]) -> dict[str, Any]:
         # screener row carries no print time at all (``last_update`` is absent,
         # unlike its quote page), so without this flag the session guard simply
         # never fires for that leg and yesterday's Finviz price is compared
-        # against today's TradingView one. That produced two different verdicts
+        # against today's Yahoo one. That produced two different verdicts
         # for one symbol: ``stock_quote`` reported the pair as not comparable
         # while ``stock_prices`` reported ``agrees: false``, on the same data.
         # A reading that cannot be dated cannot be shown to be the same
@@ -1948,10 +1840,8 @@ async def stock_prices(tickers: str | list[str]) -> dict[str, Any]:
             """The value and the provider it came from, freshest provider first.
 
             An uncontested field is filled from whichever provider has it, using
-            the same freshness rule the compared fields use. Reading it off
-            ``source`` alone dropped data: TradingView usually prints most
-            recently and does not carry ``previous_close``, so every row reported
-            ``null`` for a number four other providers had shaped.
+            the same freshness rule the compared fields use. Reading it only
+            from the price winner dropped fields that another provider supplied.
             """
             for provider in order:
                 value = readings[provider].get(name)
@@ -2142,7 +2032,6 @@ async def stock_prices(tickers: str | list[str]) -> dict[str, Any]:
         pair,
         specs=(),
         sources={
-            TRADINGVIEW: "scanner.tradingview.com",
             FINVIZ: "finviz.com/screener/stocks",
             YAHOO: "query1.finance.yahoo.com/v8/finance/chart",
             SA: "stockanalysis.com/api/quotes/s/<ticker>",
@@ -2185,181 +2074,104 @@ async def stock_screener(
     limit: int = 25,
     finviz_filters: str | None = None,
 ) -> dict[str, Any]:
-    """Run the US stock screener on both providers and cross-check the rows.
+    """Run Finviz's own US stock screener, labelled single-source.
 
-    TradingView ranks the entire market server-side (``sort_by`` ∈
-    ``market_cap``, ``dividend_yield``, ``change``, ``price``); Finviz can be
-    narrowed with its own filter language (``finviz_filters``, e.g.
-    ``cap_smallover,sec_technology`` or ``t=AAPL,MSFT``).
-
-    The cross-check is only meaningful if both providers describe the *same*
-    instruments. Finviz is therefore asked about the tickers TradingView
-    ranked, not for an independent ranking of its own: comparing a market-cap
-    ranking against a day-%-change ranking yielded zero overlapping rows on
-    every call, so the "multi-source" screener was silently single-source.
+    The retired ranking is not requested or replaced. Finviz performs filtering,
+    descending ordering and pagination. Supported sort keys are ``market_cap``,
+    ``change``, ``price``, ``volume``, ``dividend_yield`` and ``ticker``.
+    Unknown keys return an argument error rather than silently sorting by another
+    field. Rows fetched past the requested limit remain outside the response.
 
     Args:
-        country: TradingView market (``america``, ``turkey``, …).
-        sort_by: TradingView sort key.
-        limit: Rows to request from TradingView (≤200 on Finviz).
-        finviz_filters: Optional Finviz filter expression.
+        country: Accept ``america``, ``us`` or ``usa``; return NOT_ATTEMPTED otherwise.
+        sort_by: A supported Finviz-native sort key, descending except ``ticker``.
+        limit: Rows requested from consecutive Finviz pages, from 1 through 200.
+        finviz_filters: Finviz's native filter expression, never a scanner query.
 
     Returns:
-        Envelope with ``rows`` (TradingView ranking) and a per-row
-        ``finviz_match`` showing whether Finviz agreed. Filters narrow that
-        same universe rather than requesting a separate Finviz ranking.
+        A ``FINVIZ`` envelope containing native screener rows and pagination,
+        or an explicit error when the native Finviz request fails.
     """
-    capped = max(1, min(int(limit), 200))
+    if country.strip().lower() not in {"america", "us", "usa"}:
+        from .tools_tradingview import _tradingview_unsupported
 
-    # TradingView must answer first: its ranking defines the universe both
-    # providers are then asked about. The reconciler is still the boundary that
-    # turns failures into data, so each leg goes through ``ask`` and the two
-    # attempts are merged into one pair.
-    tv_pair = await ask(
-        lambda: tv_access.stock_screen(
-            country=country, limit=capped, sort_by=sort_by
-        ),
-        None,
-        None,
+        return _tradingview_unsupported(
+            "stock_screener.country", country=country, sort_by=sort_by, limit=limit,
+            finviz_filters=finviz_filters,
+        )
+    capped = max(1, min(int(limit), 200))
+    order_by = "dividendyield" if sort_by == "dividend_yield" else (
+        "marketcap" if sort_by == "market_cap" else sort_by
     )
-    tv_result = tv_pair.tv.payload or {}
-    tv_rows = tv_result.get("rows") or []
+    supported_orders = {"marketcap", "change", "price", "volume", "dividendyield", "ticker"}
+    if not isinstance(order_by, str) or order_by.lower() not in supported_orders:
+        raise ProviderError(
+            "TAPEBASIS",
+            f"unsupported Finviz sort_by {sort_by!r}; choose market_cap, change, "
+            "price, volume, dividend_yield or ticker",
+            code="INVALID_ARGUMENT",
+        )
+    order = order_by.lower() if order_by.lower() == "ticker" else f"-{order_by.lower()}"
+    requested_pages = (capped + 19) // 20
 
     async def fv_call() -> dict[str, Any]:
-        # Ask Finviz about the very tickers TradingView returned.
-        tickers = [
-            to_finviz(str(row.get("symbol") or ""))
-            for row in tv_rows
-            if row.get("symbol")
-        ]
-        if not tickers:
-            raise NotApplicable(
-                FINVIZ,
-                "TradingView returned no tickers, so there is nothing to cross-check",
+        """Return consecutive Finviz-ranked pages needed to satisfy the limit."""
+        fetched: list[dict[str, Any]] = []
+        for page in range(1, requested_pages + 1):
+            # Create a coroutine only when its page is needed. An early terminal
+            # page must not leave later, never-awaited requests behind.
+            latest = await fv_access.screen(
+                filters=finviz_filters,
+                order=order,
+                view="152",
+                page=page,
             )
-        # Filters narrow the same TradingView-selected universe. They do not
-        # replace those tickers with an independent Finviz ranking.
+            fetched.append(latest)
+            if not latest.get("has_more"):
+                break
+        if not fetched:
+            raise NoDataError(FINVIZ, "Finviz returned no screener page")
+        rows = [row for page in fetched for row in page.get("rows") or []]
         return {
-            "rows": await fv_access.screener_rows(tickers, filters=finviz_filters)
+            **fetched[-1],
+            "rows": rows[:capped],
+            "pages_fetched": len(fetched),
+            "page_size": fetched[0].get("page_size"),
+            "requested_page_count": requested_pages,
+            "has_more": fetched[-1].get("has_more") or len(rows) > capped,
         }
 
-    # Yahoo has no screener endpoint, so it is not asked, ``None`` records
-    # that as NOT_ATTEMPTED rather than as a provider failure.
-    fv_pair = await ask(None, fv_call if tv_rows else None, None)
-
-    pair = Pair(
-        attempts={
-            TRADINGVIEW: tv_pair.tv,
-            FINVIZ: fv_pair.fv,
-            YAHOO: fv_pair.yh,
-        }
-    )
-
-    fv_rows = (pair.fv.payload or {}).get("rows") or []
-    fv_by_symbol = {str(r.get("ticker", "")).upper(): r for r in fv_rows}
-
-    from .reconcile import compare_values
-    merged_rows = []
-    agreed = compared = not_comparable = 0
-    tv_stamp = (pair.tv.payload or {}).get("as_of") or (pair.tv.payload or {}).get(
-        "fetched_at"
-    )
-    for row in tv_rows:
-        symbol = str(row.get("symbol") or "").upper()
-        # Finviz spells share classes with a dot (BRK.B), TradingView with a
-        # dash (BRK-B); normalise before matching or those rows never join.
-        fv_row = fv_by_symbol.get(symbol) or fv_by_symbol.get(to_finviz(symbol))
-        # Cross-check the *price*. A screener row's day change is measured from
-        # the previous close of whichever session the row belongs to, and Finviz
-        # screener rows carry no print time to prove the two are the same
-        # session, so a change-% "match" would be an unverifiable claim. The
-        # price is the instrument's current value on both sides and is directly
-        # comparable; both change readings are still reported for the reader.
-        comparison = compare_values(
-            {
-                TRADINGVIEW: row.get("price"),
-                FINVIZ: (fv_row or {}).get("price"),
-            },
-            tolerance_pct=0.5,
-            # A screener price is only comparable if both sides describe the
-            # same session. The Finviz screener payload has no print time at
-            # all, so the match cannot be *proven*: it is reported as not
-            # comparable rather than asserted as agreement or as a conflict.
-            times={
-                TRADINGVIEW: tv_stamp,
-                FINVIZ: (fv_row or {}).get("last_update"),
-            },
-            max_skew_seconds=SKEW_LIMIT_SECONDS if tv_stamp else None,
-            require_all_times=True,
-        )
-        answered = [
-            provider
-            for provider, value in (
-                (TRADINGVIEW, row.get("price")),
-                (FINVIZ, (fv_row or {}).get("price")),
-            )
-            if value is not None
-        ]
-        entry = {
-            "symbol": symbol,
-            "company": row.get("description"),
-            "price": row.get("price"),
-            "change_percent": row.get("change_percent"),
-            "market_cap": row.get("market_cap"),
-            "ticker": row.get("ticker"),
-            "data_provider": provider_from_answered(answered).value,
-            "providers_answered": answered,
-        }
-        if fv_row:
-            entry["finviz_price"] = fv_row.get("price")
-            entry["finviz_change_percent"] = fv_row.get("change")
-            entry["finviz_match"] = comparison["match"]
-            entry["comparison"] = comparison
-            compared += 1
-            if comparison["match"] is True:
-                agreed += 1
-            elif comparison["match"] is None:
-                not_comparable += 1
-        merged_rows.append(entry)
-
+    pair = await ask(None, fv_call)
+    payload = pair.fv.payload or {}
+    rows = payload.get("rows") or []
     data = {
         "country": country,
         "sort_by": sort_by,
-        "tradingview_total_matches": (pair.tv.payload or {}).get("total_matches"),
-        "rows": merged_rows,
-        "finviz_rows": len(fv_rows),
-        "cross_checked_rows": compared,
-        # Counted only when the readings genuinely agreed. A row whose two
-        # prints straddle a session boundary is *not* evidence of agreement,
-        # so it is reported separately rather than inflating this number.
-        "agreeing_rows": agreed,
-        "not_comparable_rows": not_comparable,
+        "rows": rows[:capped],
+        "finviz_rows": len(rows[:capped]),
+        "total_matches": payload.get("total_count"),
+        "page_size": payload.get("page_size"),
+        "pages_fetched": payload.get("pages_fetched", 0),
+        "has_more": payload.get("has_more"),
+        "applied": payload.get("applied"),
+        "pagination_note": (
+            "Finviz supplied filtering, ordering and consecutive pages. The retired "
+            "TradingView ranking and cross-provider agreement were not requested."
+        ),
+        "cross_checked_rows": 0,
+        "agreeing_rows": 0,
+        "not_comparable_rows": 0,
+        "source": payload.get("source"),
     }
-    warnings: list[str] = []
-    if compared and agreed == 0 and not_comparable == compared:
-        # ``ALL`` here means "both answered", not "both corroborated": the
-        # Finviz screener payload has no print time, so no row could be
-        # confirmed against TradingView. Say so rather than let coverage read
-        # as verification.
-        warnings.append(
-            "Finviz screener rows carry no print time, so no row could be "
-            "confirmed against TradingView; every row is single-source coverage, "
-            "not a cross-check."
-        )
     return finalize(
         pair,
         specs=(),
-        sources={
-            TRADINGVIEW: "scanner.tradingview.com",
-            FINVIZ: "finviz.com/screener/stocks",
-        },
-        warnings=warnings,
+        sources={FINVIZ: payload.get("source") or "finviz.com/screener/stocks"},
+        warnings=["This screen is Finviz-only; former TradingView rankings were not requested."],
         extra={"screener": data},
         data=data,
         health_warn=MONITOR.warnings_for(pair.asked),
-        degraded=any(
-            issue["provider"] in pair.asked for issue in MONITOR.issues()
-        ),
+        degraded=any(issue["provider"] in pair.asked for issue in MONITOR.issues()),
     )
 
 
@@ -2373,7 +2185,7 @@ async def market_indices() -> dict[str, Any]:
     Composite, Russell 2000, IWM and VIX), not every index the instrument
     registry addresses: ``NDX`` is a registry row too, but it is quoted through
     the single-instrument tools. Every provider spells these differently
-    (``SPX`` / ``SP:SPX`` / ``^GSPC``); they are mapped to one canonical name
+    (``SPX`` / ``^GSPC``); they are mapped to one canonical name
     before comparison, and the level is compared across all providers that
     answered.
 
@@ -2384,21 +2196,16 @@ async def market_indices() -> dict[str, Any]:
         the raw readings from every provider that supplied it.
     """
 
-    async def tv_call() -> dict[str, Any]:
-        return await tv_access.index_snapshot()
-
     async def fv_call() -> dict[str, Any]:
         return await fv_access.indices()
 
     async def yh_call() -> dict[str, Any]:
         return await yh_access.index_snapshot()
 
-    pair = await ask(tv_call, fv_call, yh_call)
-    tv_norm = tv_indices_fields(pair.tv.payload) if pair.tv.payload else None
+    pair = await ask(None, fv_call, yh_call)
     fv_norm = fv_indices_fields(pair.fv.payload) if pair.fv.payload else None
-    yh_norm = tv_indices_fields(pair.yh.payload) if pair.yh.payload else None
+    yh_norm = yahoo_indices_fields(pair.yh.payload) if pair.yh.payload else None
 
-    tv_indices = (tv_norm or {}).get("indices") or {}
     fv_indices = (fv_norm or {}).get("indices") or {}
     yh_indices = (yh_norm or {}).get("indices") or {}
 
@@ -2408,7 +2215,6 @@ async def market_indices() -> dict[str, Any]:
     indices: dict[str, Any] = {}
     for canonical in INDEX_SNAPSHOT:
         readings = {
-            TRADINGVIEW: (tv_indices.get(canonical) or {}).get("level"),
             FINVIZ: (fv_indices.get(canonical) or {}).get("level"),
             YAHOO: (yh_indices.get(canonical) or {}).get("level"),
         }
@@ -2416,10 +2222,8 @@ async def market_indices() -> dict[str, Any]:
         if not present:
             continue
         fv_row = fv_indices.get(canonical) or {}
-        tv_row = tv_indices.get(canonical) or {}
         yh_row = yh_indices.get(canonical) or {}
         stamps = {
-            TRADINGVIEW: tv_row.get("price_timestamp"),
             FINVIZ: fv_row.get("price_timestamp"),
             YAHOO: yh_row.get("price_timestamp"),
         }
@@ -2457,10 +2261,9 @@ async def market_indices() -> dict[str, Any]:
         # So the block is filled from providers whose print belongs to the
         # *winner's* session date, in freshness order, and a provider from
         # another session never lends a number. This keeps the data the session
-        # actually has: TradingView's index rows carry no previous close, so
-        # without the same-session fallback a TradingView win would blank a
-        # number Finviz had shaped from the same session.
-        blocks = {TRADINGVIEW: tv_row, FINVIZ: fv_row, YAHOO: yh_row}
+        # actually has: without the same-session fallback, a provider win could
+        # blank a number its peer had shaped from the same session.
+        blocks = {FINVIZ: fv_row, YAHOO: yh_row}
         winner_stamp = parse_market_timestamp(stamps.get(winner))
         winner_day = session_date(winner_stamp)
         # Freshness order, winner first, then the documented order. A provider
@@ -2506,7 +2309,7 @@ async def market_indices() -> dict[str, Any]:
                 )
 
         indices[canonical] = {
-            "name": fv_row.get("name") or tv_row.get("name") or canonical,
+            "name": fv_row.get("name") or yh_row.get("name") or canonical,
             "level": present[winner],
             "level_source": winner,
             "freshness": freshness,
@@ -2515,8 +2318,8 @@ async def market_indices() -> dict[str, Any]:
             # Row coverage counts the providers that supplied *this index*. A
             # feed that answered but lists no row for it is read the same way
             # ``resolve`` reads an instrument a provider does not carry: not
-            # asked about it, not a failure. Finviz publishes no RUT or VIX row
-            # and TradingView no IWM, and those are boundaries, not outages; the
+            # asked about it, not a failure. Finviz publishes no RUT or VIX row,
+            # and that is a boundary, not an outage; the
             # provider-level failures would be invisible in a per-index label
             # anyway, and the envelope's own state reports them.
             "data_provider": provider_from_answered(list(present)).value,
@@ -2545,7 +2348,6 @@ async def market_indices() -> dict[str, Any]:
         pair,
         specs=(),
         sources={
-            TRADINGVIEW: "scanner.tradingview.com (indices)",
             FINVIZ: "https://finviz.com/api/indices_data",
             YAHOO: "query1.finance.yahoo.com/v8/finance/chart",
         },
@@ -2566,7 +2368,7 @@ async def stock_news(symbol: str, limit: int = NEWS_LIMIT, include_reactions: bo
     """Latest 10 stories for one ticker, merged across every news provider.
 
     Finviz supplies price reactions around an item, Yahoo supplies its search
-    feed and TradingView supplies its licensed Marketaux feed. The feeds are
+    feed and Marketaux is called directly under its own provider label. The feeds are
     deduplicated and ordered by publication time, so Finviz no longer hides
     Yahoo's more recent headlines. Each story names its providers, their exact
     alternate headlines and ``consensus``: true when multiple providers carry
@@ -2634,9 +2436,8 @@ async def stock_options_chain(symbol: str, expiry: str | None = None) -> dict[st
 
     Finviz and Yahoo both publish a chain; contracts are matched by side,
     expiry and strike, then their volume and open interest are compared, so an
-    agent can see whether the two chains agree on open positioning. TradingView
-    has no chain, but its scanner independently quotes the underlying the
-    contracts are priced against.
+    agent can see whether the two chains agree on open positioning. Their
+    underlying prices remain source-labelled and are not replaced by scanner data.
 
     Args:
         symbol: Underlying ticker.
@@ -2649,17 +2450,6 @@ async def stock_options_chain(symbol: str, expiry: str | None = None) -> dict[st
     resolved = await _symbols_for(symbol)
     ticker = strip_exchange(symbol).upper()
 
-    async def tv_call() -> dict[str, Any]:
-        # TradingView publishes no options chain, but its scanner does quote the
-        # underlying, so the price the chain is priced against is still
-        # independently confirmed.
-        if not resolved["TRADINGVIEW"].found:
-            raise NotApplicable(
-                TRADINGVIEW, resolved["TRADINGVIEW"].note or "no TradingView symbol"
-            )
-        row = await tv_access.quote(resolved["TRADINGVIEW"].symbol)
-        return {"underlying_price": row.get("close"), "scanner": row}
-
     async def fv_call() -> dict[str, Any]:
         if not resolved["FINVIZ"].found:
             raise NotApplicable(FINVIZ, resolved["FINVIZ"].note or "Finviz has no page")
@@ -2670,10 +2460,9 @@ async def stock_options_chain(symbol: str, expiry: str | None = None) -> dict[st
             raise NotApplicable(YAHOO, resolved["YAHOO"].note or "no Yahoo symbol")
         return await yh_access.options(resolved["YAHOO"].symbol, expiry)
 
-    pair = await ask(tv_call, fv_call, yh_call)
+    pair = await ask(None, fv_call, yh_call)
     fv_norm = fv_options_fields(pair.fv.payload) if pair.fv.payload else None
-    yh_norm = tv_options_fields(pair.yh.payload) if pair.yh.payload else None
-    tv_scanner = pair.tv.payload or {}
+    yh_norm = yahoo_options_fields(pair.yh.payload) if pair.yh.payload else None
 
     fv_calls = (fv_norm or {}).get("calls") or []
     fv_puts = (fv_norm or {}).get("puts") or []
@@ -2725,9 +2514,8 @@ async def stock_options_chain(symbol: str, expiry: str | None = None) -> dict[st
         "expiry": shared_expiry,
         "expiries": available_expiries,
         "underlying_price": (fv_norm or {}).get("underlying_price")
-        or (yh_norm or {}).get("underlying_price")
-        or tv_scanner.get("underlying_price"),
-        "tradingview_underlying_price": tv_scanner.get("underlying_price"),
+        or (yh_norm or {}).get("underlying_price"),
+        "tradingview_underlying_price": None,
         "calls": fv_calls or yh_calls,
         "puts": fv_puts or yh_puts,
         "finviz_calls": fv_calls,
@@ -2745,7 +2533,6 @@ async def stock_options_chain(symbol: str, expiry: str | None = None) -> dict[st
         warnings=warnings,
         specs=(),
         sources={
-            TRADINGVIEW: "scanner.tradingview.com (underlying price only; no chain)",
             FINVIZ: f"https://finviz.com/stock?t={resolved['FINVIZ'].symbol or ticker}&ty=oc",
             YAHOO: f"https://query2.finance.yahoo.com/v7/finance/options/{resolved['YAHOO'].symbol}",
         },
@@ -2873,10 +2660,10 @@ async def stock_earnings(
     """Earnings calendar and history for one ticker.
 
     Finviz owns the detailed tables (reported quarters, estimate revisions,
-    fundamental series, post-earnings reactions); TradingView's scanner confirms
-    the next/last earnings timestamp from its own calendar. Yahoo supplies the
-    next scheduled date on its own feed. The dates are reported; Finviz's last
-    reported quarter never becomes ``next_earnings_date``.
+    fundamental series, post-earnings reactions); Yahoo supplies the next
+    scheduled date on its own feed. The dates are reported; Finviz's last
+    reported quarter never becomes ``next_earnings_date``. The retired scanner
+    calendar is neither queried nor substituted.
 
     Args:
         symbol: Ticker.
@@ -2916,9 +2703,6 @@ async def stock_earnings(
     resolved = await _symbols_for(symbol)
     ticker = strip_exchange(symbol).upper()
 
-    async def tv_call() -> dict[str, Any]:
-        return await tv_access.earnings(resolved["TRADINGVIEW"].require())
-
     async def fv_call() -> dict[str, Any]:
         return await fv_access.earnings(resolved["FINVIZ"].require())
 
@@ -2943,22 +2727,22 @@ async def stock_earnings(
     kwargs: dict[str, Any] = {}
     if equibles_reconcile.configured() and resolved["FINVIZ"].found:
         kwargs["eq_fn"] = eq_call
-    pair = await ask(tv_call, fv_call, yh_call, **kwargs)
+    pair = await ask(None, fv_call, yh_call, **kwargs)
 
     eq_payload = pair.payload(EQUIBLES) if "eq_fn" in kwargs else None
     eq_reconciled = equibles_reconcile.compare_earnings(pair.fv.payload, eq_payload)
 
     fv_data = fv_earnings_fields(pair.fv.payload) if pair.fv.payload else {}
-    tv_row = pair.tv.payload or {}
-    tv_next = _et_timestamp_to_iso(tv_row.get("earnings_release_next_date"))
-    tv_last = _et_timestamp_to_iso(tv_row.get("earnings_release_date"))
     yh_row = pair.yh.payload or {}
     yh_next = _et_timestamp_to_iso(yh_row.get("earnings_timestamp"))
 
+    # Retired calendar fields remain empty and never provide a fallback.
+    tradingview_last = None
+    tradingview_next = None
     comparison = None
-    if fv_data.get("earnings_date") or tv_next or yh_next:
+    if fv_data.get("earnings_date") or yh_next:
         comparison = {
-            "tradingview_next_earnings": tv_next,
+            "tradingview_next_earnings": tradingview_next,
             "yahoo_next_earnings": yh_next,
             "finviz_earnings_date": fv_data.get("earnings_date"),
             "note": "Dates come from different schedules; compare by day, not by exact timestamp.",
@@ -2968,14 +2752,15 @@ async def stock_earnings(
         "symbol": ticker,
         "finviz_earnings_date": fv_data.get("earnings_date"),
         # Finviz's date anchors the last reported quarter, never an upcoming one.
-        "next_earnings_date": tv_next or yh_next,
+        "next_earnings_date": yh_next,
         "finviz_note": (
             "finviz_earnings_date is the last *reported* quarter's release "
             "timestamp (the anchor for its results tables); next_earnings_date "
-            "is the upcoming release from the TradingView/Yahoo calendars."
+            "is the upcoming release from Yahoo's calendar. No retired scanner "
+            "calendar is queried."
         ),
-        "tradingview_last_earnings": tv_last,
-        "tradingview_next_earnings": tv_next,
+        "tradingview_last_earnings": tradingview_last,
+        "tradingview_next_earnings": tradingview_next,
         "yahoo_next_earnings": yh_next,
         "latest_quarter": fv_data.get("latest_quarter"),
         "latest_eps_actual": fv_data.get("latest_eps_actual"),
@@ -3001,7 +2786,6 @@ async def stock_earnings(
         data["fundamental_series"] = fv_data.get("fundamental_series")
     data.update(eq_reconciled["data"])
     sources = {
-        TRADINGVIEW: "scanner.tradingview.com earnings calendar",
         FINVIZ: f"https://finviz.com/stock?t={resolved['FINVIZ'].symbol or ticker}&ty=ea",
         YAHOO: f"https://query1.finance.yahoo.com/v8/finance/chart/{resolved['YAHOO'].symbol}",
     }
@@ -3030,79 +2814,21 @@ async def stock_extended_hours(symbol: str) -> dict[str, Any]:
     """Pre-/post-market and overnight prices, with per-session comparisons.
 
     Finviz exposes the after-hours print on the quote page; Yahoo derives
-    pre/regular/post prices from its own 1-minute candles; TradingView's scanner
-    carries its own pre/post prints; StockAnalysis returns an extended-hours
-    block next to the regular quote. Only like pre/post sessions with usable
-    print times are compared, and every raw reading and session block is returned.
+    pre/regular/post prices from its own 1-minute candles; StockAnalysis returns
+    an extended-hours block next to the regular quote. Only like pre/post sessions
+    with usable print times are compared, and every raw reading and session block
+    is returned. No scanner or TradingView websocket is contacted.
 
     Args:
         symbol: Ticker.
 
     Returns:
         Envelope with ``data`` carrying ``pre_market``, ``regular``,
-        ``post_market``, the Finviz after-hours block, and reconciled overnight
-        readings from TradingView's BOATS socket and Yahoo's quote header.
+        ``post_market``, the Finviz after-hours block, and an explicitly
+        single-source overnight reading from Yahoo's quote header.
     """
     resolved = await _symbols_for(symbol)
     ticker = strip_exchange(symbol).upper()
-
-    async def tv_call() -> dict[str, Any]:
-        # TradingView's scanner exposes pre/post prints as fields on the quote
-        # row (premarket_close / postmarket_close), not as a session timeline.
-        if not resolved["TRADINGVIEW"].found:
-            raise NotApplicable(
-                TRADINGVIEW, resolved["TRADINGVIEW"].note or "no TradingView symbol"
-            )
-        row = await tv_access.quote(resolved["TRADINGVIEW"].symbol)
-        return {
-            "premarket_close": row.get("premarket_close"),
-            "premarket_change": row.get("premarket_change"),
-            # The scanner returns the size of each extended session too. It was
-            # requested on every quote and never read, so a pre-market print
-            # arrived with no way to tell a liquid session from a single lot.
-            "premarket_volume": row.get("premarket_volume"),
-            "postmarket_close": row.get("postmarket_close"),
-            "postmarket_change": row.get("postmarket_change"),
-            "postmarket_volume": row.get("postmarket_volume"),
-            "regular_close": row.get("close"),
-            "regular_close_time": row.get("update_time"),
-            "current_session": row.get("current_session"),
-        }
-
-    async def overnight_call() -> dict[str, Any]:
-        """The overnight venue's own print, from TradingView's quote socket.
-
-        The scanner has no row for the overnight venues at all. Its chart quote
-        socket resolves BOATS independently of Yahoo's overnight quote field.
-        A failed socket remains a reported failure, not a missing instrument.
-        """
-        if not resolved["TRADINGVIEW"].found:
-            raise NotApplicable(TRADINGVIEW, "no TradingView symbol")
-        bare = strip_exchange(resolved["TRADINGVIEW"].symbol or ticker).upper()
-        rows = await tv_access.live_session_quotes([f"BOATS:{bare}"])
-        values = rows.get(f"BOATS:{bare}") or {}
-        price = values.get("lp")
-        if price is None:
-            raise NoDataError(TRADINGVIEW, f"overnight venue has no print for {bare}")
-        if values.get("lp_time") is None:
-            raise NoDataError(TRADINGVIEW, f"overnight venue has no print time for {bare}")
-        return {
-            "session": "overnight",
-            "raw_session": values.get("current_session"),
-            "price": price,
-            # BOATS uses a venue baseline here, not Yahoo's last regular
-            # close. Preserve it as the provider's raw reading, then derive
-            # the common-baseline change from Yahoo's explicit reference.
-            "reported_change": values.get("ch"),
-            "reported_change_percent": values.get("chp"),
-            "volume": values.get("volume"),
-            "print_time": values.get("lp_time"),
-            "exchange": values.get("exchange"),
-            "feed_mode": values.get("update_mode"),
-            "symbol": values.get("original_name"),
-            "description": values.get("description"),
-            "asset_class": values.get("type"),
-        }
 
     async def fv_call() -> dict[str, Any]:
         if not resolved["FINVIZ"].found:
@@ -3146,19 +2872,13 @@ async def stock_extended_hours(symbol: str) -> dict[str, Any]:
             error["detail"] = {**(error.get("detail") or {}), "capability": "overnight"}
             return provider, None, error
 
-    # These are separate upstream capabilities, so they cannot share ``Pair``:
-    # Yahoo already has the chart leg and TradingView the scanner. Their session
-    # results are reconciled independently below and do not change the coverage
-    # of these providers' primary pre/post fields.
-    pair, overnight_results = await asyncio.gather(
-        ask(tv_call, fv_call, yh_call, sa_fn=sa_call),
-        asyncio.gather(
-            _overnight(TRADINGVIEW, overnight_call),
-            _overnight(YAHOO, yh_overnight_call),
-        ),
+    # Yahoo's independent quote-header capability is isolated from its primary
+    # chart attempt. No retired scanner or websocket call is scheduled.
+    pair, overnight_result = await asyncio.gather(
+        ask(None, fv_call, yh_call, sa_fn=sa_call),
+        _overnight(YAHOO, yh_overnight_call),
     )
 
-    tv = pair.tv.payload or {}
     fv_quote = pair.fv.payload or {}
     fv_after = fv_quote.get("after_hours") or {}
     yh = pair.yh.payload or {}
@@ -3169,7 +2889,7 @@ async def stock_extended_hours(symbol: str) -> dict[str, Any]:
 
     overnight_readings: dict[str, dict[str, Any]] = {}
     overnight_errors: list[dict[str, Any]] = []
-    for provider, block, error in overnight_results:
+    for provider, block, error in (overnight_result,):
         if error is not None:
             if error["code"] != "NOT_ATTEMPTED":
                 overnight_errors.append({"provider": provider, **error})
@@ -3254,7 +2974,7 @@ async def stock_extended_hours(symbol: str) -> dict[str, Any]:
             ),
         )
     else:
-        overnight_source = next((p for p in (YAHOO, TRADINGVIEW) if p in candidates), None)
+        overnight_source = next((p for p in (YAHOO,) if p in candidates), None)
 
     def _extended_reading(
         price: Any, session: str | None, timestamp: Any,
@@ -3274,19 +2994,7 @@ async def stock_extended_hours(symbol: str) -> dict[str, Any]:
             "change_reference": None,
         }
 
-    tv_session = _SESSION_NAMES.get(str(tv.get("current_session") or "").lower())
-    tv_block = PRE_MARKET if tv_session == PRE_MARKET else "post_market"
-    if tv_session not in (PRE_MARKET, "post_market"):
-        tv_session = None
     readings = {
-        TRADINGVIEW: _extended_reading(
-            tv.get("premarket_close" if tv_block == PRE_MARKET else "postmarket_close"),
-            tv_session,
-            # ``update_time`` belongs to ``close``, not the extended print.
-            # The scanner publishes no time for that separate print, so keep
-            # it undated instead of dating it to yesterday's regular close.
-            None,
-        ),
         # Finviz calls this block after-hours even during the pre-market. Its
         # own timestamp, not that label, says which session it printed in.
         FINVIZ: _extended_reading(
@@ -3305,29 +3013,21 @@ async def stock_extended_hours(symbol: str) -> dict[str, Any]:
             sa_extended.get("price_timestamp"),
         ),
     }
-    if tv_session is not None:
-        yahoo_session = yh.get(tv_session) or {}
-        readings[YAHOO] = _extended_reading(
-            yahoo_session.get("price"), tv_session,
-            yahoo_session.get("as_of_utc") or yahoo_session.get("price_timestamp"),
+    # Use Yahoo's most recent dated named extended print. An undated Finviz or
+    # StockAnalysis print remains visible but cannot agree with a dated one.
+    dated = [
+        (name, block, parse_market_timestamp((block or {}).get("as_of_utc")))
+        for name, block in (
+            (PRE_MARKET, yh.get(PRE_MARKET)),
+            (POST_MARKET, yh.get(POST_MARKET)),
         )
-    else:
-        # No active-window statement: use the most recent named extended print,
-        # never a pre/post fallback of the opposite session merely because it
-        # is populated. Two undated extended reads remain visible but unjudged.
-        dated = [
-            (name, block, parse_market_timestamp((block or {}).get("as_of_utc")))
-            for name, block in (
-                (PRE_MARKET, yh.get(PRE_MARKET)),
-                (POST_MARKET, yh.get(POST_MARKET)),
-            )
-        ]
-        dated = [(name, block, stamp) for name, block, stamp in dated if block and stamp]
-        if dated:
-            yahoo_session, yahoo_block, yahoo_stamp = max(dated, key=lambda item: item[2])
-            readings[YAHOO] = _extended_reading(
-                yahoo_block.get("price"), yahoo_session, yahoo_stamp,
-            )
+    ]
+    dated = [(name, block, stamp) for name, block, stamp in dated if block and stamp]
+    if dated:
+        yahoo_session, yahoo_block, yahoo_stamp = max(dated, key=lambda item: item[2])
+        readings[YAHOO] = _extended_reading(
+            yahoo_block.get("price"), yahoo_session, yahoo_stamp,
+        )
     readings = {
         provider: reading
         for provider, reading in readings.items()
@@ -3362,19 +3062,6 @@ async def stock_extended_hours(symbol: str) -> dict[str, Any]:
                     if denominator > 0:
                         reference = reading["price"] / denominator
                         reference_source = "FINVIZ.after_hours.change_percent"
-        elif provider == TRADINGVIEW:
-            reported = tv.get(
-                "premarket_change"
-                if session == PRE_MARKET
-                else "postmarket_change"
-            )
-            if isinstance(reported, (int, float)) and math.isfinite(reported):
-                denominator = 1 + reported / 100
-                if denominator > 0:
-                    reference = reading["price"] / denominator
-                    reference_source = (
-                        f"TRADINGVIEW.{session.replace('_market', 'market')}_change"
-                    )
         if (
             isinstance(reading["price"], (int, float))
             and not isinstance(reading["price"], bool)
@@ -3403,44 +3090,21 @@ async def stock_extended_hours(symbol: str) -> dict[str, Any]:
 
     data = {
         "symbol": ticker,
-        # The session the instrument is in right now, and which of the blocks
-        # below is the live one. A caller asking "pre or post" should not have
-        # to infer it from which block happens to be populated.
-        "session": (
-            OVERNIGHT if current_overnight else _session_now(tv, yh, _utc_now())
-        ),
-        "pre_market": yh.get("pre_market")
-        or (
-            {
-                "price": tv.get("premarket_close"),
-                "change_pct": tv.get("premarket_change"),
-                "volume": tv.get("premarket_volume"),
-            }
-            if tv.get("premarket_close") is not None
-            else None
-        ),
-        "regular": yh.get("regular") or {"price": tv.get("regular_close")},
-        "post_market": yh.get("post_market")
-        or (
-            {
-                "price": tv.get("postmarket_close"),
-                "change_pct": tv.get("postmarket_change"),
-                "volume": tv.get("postmarket_volume"),
-            }
-            if tv.get("postmarket_close") is not None
-            else None
-        ),
+        # Trust a current observation from Yahoo, not a retired session label.
+        "session": OVERNIGHT if current_overnight else _session_now(yh, _utc_now()),
+        "pre_market": yh.get("pre_market"),
+        "regular": yh.get("regular"),
+        "post_market": yh.get("post_market"),
         "finviz_after_hours": fv_after,
         "finviz_last_close": (fv_quote.get("last_close") or {}).get("price"),
-        "tradingview_premarket_close": tv.get("premarket_close"),
-        "tradingview_premarket_volume": tv.get("premarket_volume"),
-        "tradingview_postmarket_close": tv.get("postmarket_close"),
-        "tradingview_postmarket_volume": tv.get("postmarket_volume"),
+        # Retired compatibility fields stay explicitly empty, never copied.
+        "tradingview_premarket_close": None,
+        "tradingview_premarket_volume": None,
+        "tradingview_postmarket_close": None,
+        "tradingview_postmarket_volume": None,
         "stockanalysis_extended_hours": sa_extended,
         "stockanalysis_regular_close": sa.get("price"),
-        # The primary block is the newest BOATS print. Each provider's own
-        # observation is retained; both read the same venue rather than acting
-        # as independent market venues.
+        # Only Yahoo's own Blue Ocean ATS statement supplies this reading.
         "overnight": overnight_readings.get(overnight_source),
         "overnight_source": overnight_source,
         "overnight_readings": overnight_readings,
@@ -3452,15 +3116,12 @@ async def stock_extended_hours(symbol: str) -> dict[str, Any]:
         "resolutions": resolved["resolutions"],
     }
     sources = {
-        TRADINGVIEW: "scanner.tradingview.com pre/post-market fields",
         FINVIZ: f"https://finviz.com/stock?t={resolved['FINVIZ'].symbol or ticker}",
         YAHOO: "Yahoo 1-minute extended-hours candles",
         SA: f"https://stockanalysis.com/api/quotes/s/{resolved['SA'].symbol}"
         if resolved["SA"].found
         else "not carried by StockAnalysis",
     }
-    if TRADINGVIEW in overnight_readings:
-        sources[TRADINGVIEW] += "; data.tradingview.com quote websocket, BOATS"
     if YAHOO in overnight_readings:
         sources[YAHOO] += "; /v7/finance/quote overnightPrice=true (Blue Ocean ATS)"
     return finalize(
@@ -3497,41 +3158,27 @@ async def technical_analysis(
     exchange: str = "NASDAQ",
     timeframe: str = "1D",
 ) -> dict[str, Any]:
-    """Multi-indicator technical analysis, price cross-checked across providers.
+    """Return independent price readings without retired TradingView analysis.
 
-    TradingView computes the full indicator stack (RSI, MACD, EMAs, Bollinger,
-    ATR, ADX, structure, trade setup). Finviz's snapshot and Yahoo's chart API
-    independently provide price, RSI(14), ATR(14) and volume, which are compared
-    here, so the numbers the analysis is built on are corroborated rather than
-    taken on trust. The TradingView leg uses its resolved symbol and venue,
-    never a bare ticker redirected by the caller's default exchange.
+    Finviz and Yahoo are asked independently for their current readings. No
+    scanner, symbol search, page or data feed is requested for the old technical
+    indicator stack, and another provider's observations are not substituted for
+    that disabled capability.
 
     Args:
         symbol: Ticker.
-        exchange: TradingView exchange prefix (``NASDAQ``, ``NYSE``, ``BIST``, …).
-        timeframe: ``5m``, ``15m``, ``1h``, ``4h``, ``1D``, ``1W``, ``1M``.
+        exchange: Retained legacy argument, echoed but never used to route a request.
+        timeframe: Retained legacy argument, echoed without computing indicators.
 
     Returns:
-        Envelope whose ``data.analysis`` is the TradingView analysis or null
-        when that capability has no answer. ``data.cross_check`` holds the
-        per-provider comparison while independent quote legs may remain available.
+        Envelope whose ``data.analysis`` and ``data.analysis_available`` explicitly
+        report the disabled capability. ``data.cross_check`` compares Finviz and
+        Yahoo prices only when their timestamps describe one observation. The
+        disabled capability adds no provider failure and does not make a successful
+        independent response ``PARTIAL``.
     """
     resolved = await _symbols_for(symbol)
     ticker = strip_exchange(symbol).upper()
-
-    async def tv_call() -> dict[str, Any]:
-        tv_res = resolved["TRADINGVIEW"]
-        if not tv_res.found:
-            raise NotApplicable(TRADINGVIEW, tv_res.note or "no TradingView symbol")
-        # Use the identity resolution actually selected, not the caller's default
-        # venue applied to the bare ticker.
-        tv_symbol = tv_res.symbol
-        resolved_exchange = tv_res.venue or (
-            tv_symbol.split(":", 1)[0] if ":" in tv_symbol else exchange
-        )
-        return await tv_access.technical_analysis(
-            tv_symbol, exchange=resolved_exchange, timeframe=timeframe
-        )
 
     async def fv_call() -> dict[str, Any]:
         if not resolved["FINVIZ"].found:
@@ -3548,94 +3195,46 @@ async def technical_analysis(
             raise NotApplicable(YAHOO, resolved["YAHOO"].note or "no Yahoo symbol")
         return await yh_access.quote(resolved["YAHOO"].symbol)
 
-    pair = await ask(tv_call, fv_call, yh_call)
-
-    analysis = pair.tv.payload or {}
-    analysis_unavailable = (
-        not analysis.get("price_data") and not analysis.get("indicators")
-    )
-    if pair.tv.ok and analysis_unavailable:
-        # Cross-check quote legs may remain available, but they are not a
-        # TradingView technical-analysis answer. Never publish an empty object
-        # as though that capability succeeded.
-        pair.tv.ok = False
-        pair.tv.value = None
-        pair.tv.error = {
-            "provider": TRADINGVIEW,
-            "code": "NO_DATA",
-            "message": "TradingView returned no technical analysis",
-        }
+    pair = await ask(None, fv_call, yh_call)
     fv_quote = pair.fv.payload or {}
     fv_numeric = fv_quote.get("snapshot_numeric") or {}
     yh = pair.yh.payload or {}
 
     from .reconcile import compare_values
 
-    tv_price = (analysis.get("price_data") or {}).get("current_price")
-    tv_rsi = (analysis.get("rsi") or {}).get("value")
-    tv_volume = (analysis.get("price_data") or {}).get("volume")
-
-    # Every price and price-derived field here points at an instant, so the same
-    # print-time guards ``stock_quote`` uses apply: two prints from different
-    # sessions are two observations, not a disagreement. Finviz's quote page
-    # carries a rendered print time ("Nov 11 - 5:09 AM ET"), so all three legs
-    # can be dated and the comparison can be asserted rather than skipped.
+    # A price is a point-in-time observation, so timestamps must support a pair
+    # before agreement or disagreement can be claimed.
     stamps = {
-        TRADINGVIEW: (pair.tv.payload or {}).get("update_time"),
         FINVIZ: (fv_quote.get("last_close") or {}).get("date"),
         YAHOO: yh.get("market_time"),
     }
 
     cross_check = None
-    if analysis and (fv_numeric or yh):
+    if fv_numeric or yh:
         cross_check = {
             "price": compare_values(
-                {
-                    TRADINGVIEW: tv_price,
-                    FINVIZ: fv_numeric.get("Price"),
-                    YAHOO: yh.get("price"),
-                },
+                {FINVIZ: fv_numeric.get("Price"), YAHOO: yh.get("price")},
                 tolerance_pct=0.5,
                 times=stamps,
                 max_skew_seconds=SKEW_LIMIT_SECONDS,
                 session_boundary=True,
             ),
-            # RSI and ATR are lookback statistics, not point-in-time prints, so a
-            # print-time guard would be the wrong test: two feeds legitimately
-            # compute them over slightly different bar counts. Their tolerance is
-            # wide for that reason and no timestamp guard applies.
-            "rsi_14": compare_values(
-                {TRADINGVIEW: tv_rsi, FINVIZ: fv_numeric.get("RSI (14)")},
-                tolerance_pct=12.0,
-                absolute_floor=1.0,
-            ),
-            "atr_14": compare_values(
-                {
-                    TRADINGVIEW: (analysis.get("atr") or {}).get("value"),
-                    FINVIZ: fv_numeric.get("ATR (14)"),
-                },
-                tolerance_pct=10.0,
-                absolute_floor=0.1,
-            ),
-            # Finviz's snapshot ``Volume`` is not the session total the other
-            # providers report: measured live, AAPL arrived as 97,520 against
-            # 29,756,060 from TradingView and 29,726,781 from Yahoo. It counts
-            # the current, partial session (the same number its quote page
-            # carries next to a 5:09 AM print), while the consolidated feeds
-            # report the last completed one. Comparing them was a guaranteed
-            # 100 % "conflict" on every request, so this field is reported and
-            # named as a different measurement rather than judged.
-            "volume": compare_values(
-                {
-                    TRADINGVIEW: tv_volume,
-                    FINVIZ: fv_numeric.get("Volume"),
-                },
-                tolerance_pct=2.0,
-                not_comparable_reason=(
-                    "Finviz's snapshot volume counts the current partial session "
-                    "while the consolidated feeds report the last completed one, "
-                    "so the two numbers answer different questions"
+            # Finviz's own snapshot statistics remain available, but its lookback
+            # population must not be called a replacement for retired indicators.
+            "rsi_and_atr": {
+                "finviz_rsi_14": fv_numeric.get("RSI (14)"),
+                "finviz_atr_14": fv_numeric.get("ATR (14)"),
+                "comparison": None,
+                "not_comparable_reason": (
+                    "TradingView analysis is disabled; Finviz snapshot statistics "
+                    "remain provider-specific and are not a replacement."
                 ),
+            },
+            "finviz_volume": fv_numeric.get("Volume"),
+            "volume_comparison": None,
+            "volume_note": (
+                "Finviz's snapshot volume is provider-specific; no retired "
+                "TradingView session-volume reading was requested or borrowed."
             ),
         }
 
@@ -3643,8 +3242,14 @@ async def technical_analysis(
         "symbol": ticker,
         "exchange": exchange,
         "timeframe": timeframe,
-        "analysis": None if analysis_unavailable else analysis,
-        "analysis_available": not analysis_unavailable,
+        "analysis": None,
+        "analysis_available": False,
+        "analysis_status": {
+            "provider": TRADINGVIEW,
+            "attempted": False,
+            "code": "NOT_ATTEMPTED",
+            "reason": _tradingview_disabled_reason(),
+        },
         "finviz_snapshot": fv_numeric,
         "yahoo_quote": {
             "price": yh.get("price"),
@@ -3658,7 +3263,6 @@ async def technical_analysis(
         pair,
         specs=(),
         sources={
-            TRADINGVIEW: "TradingView technical analysis engine",
             FINVIZ: f"https://finviz.com/stock?t={resolved['FINVIZ'].symbol or ticker}",
             YAHOO: f"https://query1.finance.yahoo.com/v8/finance/chart/{resolved['YAHOO'].symbol}",
         },

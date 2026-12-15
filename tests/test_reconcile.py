@@ -10,8 +10,10 @@ from tapebasis.providers_state import (
     provider_from_answered,
 )
 from tapebasis.reconcile import (
+    BLOOMBERG,
     DEFAULT_ORDER,
     FINVIZ,
+    INVESTING,
     SA,
     TRADINGVIEW,
     YAHOO,
@@ -24,7 +26,6 @@ from tapebasis.reconcile import (
     compare_values,
     field_source,
     finalize,
-    merge,
     merge_many,
     single,
 )
@@ -49,13 +50,12 @@ def _fail(provider, message="boom"):
     "answered,expected",
     [
         ((), DataProvider.NONE),
-        (("TRADINGVIEW",), DataProvider.TRADINGVIEW),
         (("FINVIZ",), DataProvider.FINVIZ),
         (("YAHOO",), DataProvider.YAHOO),
-        (("TRADINGVIEW", "FINVIZ"), DataProvider.ALL),
-        (("TRADINGVIEW", "YAHOO"), DataProvider.ALL),
         (("FINVIZ", "YAHOO"), DataProvider.ALL),
-        (("TRADINGVIEW", "FINVIZ", "YAHOO"), DataProvider.ALL),
+        (("FINVIZ", "YAHOO", "SA"), DataProvider.ALL),
+        (("FINVIZ", "YAHOO", "INVESTING"), DataProvider.ALL),
+        (("FINVIZ", "SA", "BLOOMBERG"), DataProvider.ALL),
     ],
 )
 def test_provider_from_answered(answered, expected):
@@ -69,10 +69,27 @@ def test_all_means_coverage_not_agreement():
 
 
 def test_envelope_notice_is_explicit_for_single_source():
-    body = envelope({"price": 1}, provider=DataProvider.TRADINGVIEW)
-    assert body["data_provider"] == "TRADINGVIEW"
+    body = envelope({"price": 1}, provider=DataProvider.YAHOO)
+    assert body["data_provider"] == YAHOO
     assert body["verification"] == Verification.SINGLE_SOURCE.value
     assert "single-source" in body["notice"].lower()
+
+
+def test_retired_enum_remains_a_compatibility_label():
+    """Retired enum compatibility never represents active provider coverage."""
+    assert DataProvider.TRADINGVIEW.value == TRADINGVIEW
+    assert provider_from_answered((TRADINGVIEW,)) is DataProvider.TRADINGVIEW
+    body = envelope(None, provider=DataProvider.NONE)
+    assert body["providers_answered"] == []
+    assert TRADINGVIEW not in body["providers_answered"]
+
+
+def test_partial_requires_multiple_answers_and_a_failed_asked_leg():
+    """A single surviving answer remains single-source, not PARTIAL."""
+    assert provider_from_answered(
+        [FINVIZ, YAHOO, SA], [FINVIZ, YAHOO, SA, INVESTING]
+    ) is DataProvider.PARTIAL
+    assert provider_from_answered([YAHOO], [FINVIZ, YAHOO]) is DataProvider.YAHOO
 
 
 def test_envelope_all_does_not_claim_verification():
@@ -128,7 +145,7 @@ def test_compare_symbol_normalises_case():
 
 
 def test_compare_values_rejects_blank_symbols_instead_of_calling_them_equal():
-    row = compare_values({TRADINGVIEW: "", FINVIZ: "   "}, kind="symbol")
+    row = compare_values({YAHOO: "", FINVIZ: "   "}, kind="symbol")
 
     assert row["match"] is None
     assert row["not_comparable"] is True
@@ -138,44 +155,44 @@ def test_compare_values_rejects_blank_symbols_instead_of_calling_them_equal():
 
 def test_compare_values_is_pairwise_across_three_providers():
     row = compare_values(
-        {TRADINGVIEW: 100.0, FINVIZ: 100.1, YAHOO: 100.2}, tolerance_pct=0.5
+        {SA: 100.0, FINVIZ: 100.1, YAHOO: 100.2}, tolerance_pct=0.5
     )
     assert row["match"] is True
     assert {tuple(p["between"]) for p in row["pairs"]} == {
-        (TRADINGVIEW, FINVIZ),
-        (TRADINGVIEW, YAHOO),
+        (FINVIZ, SA),
+        (YAHOO, SA),
         (FINVIZ, YAHOO),
     }
-    assert row["values"] == {TRADINGVIEW: 100.0, FINVIZ: 100.1, YAHOO: 100.2}
+    assert row["values"] == {SA: 100.0, FINVIZ: 100.1, YAHOO: 100.2}
 
 
 def test_compare_values_flags_any_disagreeing_pair():
-    row = compare_values({TRADINGVIEW: 100.0, FINVIZ: 100.1, YAHOO: 150.0})
+    row = compare_values({SA: 100.0, FINVIZ: 100.1, YAHOO: 150.0})
     assert row["match"] is False
     disagreeing = [p for p in row["pairs"] if p["match"] is False]
     assert len(disagreeing) == 2  # YAHOO against each of the other two
 
 
 def test_compare_values_single_reading_is_unknown():
-    row = compare_values({TRADINGVIEW: 100.0, FINVIZ: None})
+    row = compare_values({SA: 100.0, FINVIZ: None})
     assert row["match"] is None
-    assert row["values"] == {TRADINGVIEW: 100.0}
+    assert row["values"] == {SA: 100.0}
 
 
 def test_compare_values_keeps_non_numeric_pairs_visible_and_not_comparable():
-    row = compare_values({TRADINGVIEW: "n/a", FINVIZ: "pending"})
+    row = compare_values({SA: "n/a", FINVIZ: "pending"})
     assert row["match"] is None
     assert row["not_comparable"] is True
-    assert row["values"] == {TRADINGVIEW: "n/a", FINVIZ: "pending"}
+    assert row["values"] == {SA: "n/a", FINVIZ: "pending"}
     assert len(row["pairs"]) == 1
     assert row["pairs"][0]["match"] is None
     assert "non-numeric" in row["pairs"][0]["not_comparable"]
 
 
 def test_notice_does_not_claim_agreement_without_a_comparable_pair():
-    specs = (FieldSpec("status", lambda p: p["status"], lambda p: p["status"]),)
+    specs = (FieldSpec("status", fv_get=lambda p: p["status"], yh_get=lambda p: p["status"]),)
     merged = merge_many(
-        {TRADINGVIEW: {"status": "n/a"}, FINVIZ: {"status": "pending"}},
+        {YAHOO: {"status": "n/a"}, FINVIZ: {"status": "pending"}},
         specs,
     )
     from tapebasis.reconcile import notice_for
@@ -190,8 +207,8 @@ def test_notice_does_not_claim_agreement_without_a_comparable_pair():
 
 def test_session_reason_takes_precedence_over_generic_missing_time():
     row = compare_values(
-        {TRADINGVIEW: 100, FINVIZ: 100},
-        sessions={TRADINGVIEW: "post_market", FINVIZ: None},
+        {SA: 100, FINVIZ: 100},
+        sessions={SA: "post_market", FINVIZ: None},
         require_all_times=True,
         max_skew_seconds=15 * 60,
         session_boundary=True,
@@ -206,14 +223,14 @@ def test_session_reason_takes_precedence_over_generic_missing_time():
 def test_undated_pair_does_not_block_the_other_dated_pair():
     """One missing print time invalidates only the pairs that contain it."""
     row = compare_values(
-        {TRADINGVIEW: 169.92, YAHOO: 169.9275, SA: 169.9225},
+        {FINVIZ: 169.92, YAHOO: 169.9275, SA: 169.9225},
         times={
-            TRADINGVIEW: None,
+            FINVIZ: None,
             YAHOO: "2026-11-13T10:08:00Z",
             SA: "2026-11-13T10:08:11.123+00:00",
         },
         sessions={
-            TRADINGVIEW: "pre_market",
+            FINVIZ: "pre_market",
             YAHOO: "pre_market",
             SA: "pre_market",
         },
@@ -226,7 +243,7 @@ def test_undated_pair_does_not_block_the_other_dated_pair():
     assert row["diff_pct"] == pytest.approx(0.0029)
     assert len(row["pairs"]) == 3
     for pair in row["pairs"]:
-        if TRADINGVIEW in pair["between"]:
+        if FINVIZ in pair["between"]:
             assert pair["match"] is None
             assert "undated" in pair["not_comparable"]
         else:
@@ -239,10 +256,21 @@ def test_undated_pair_does_not_block_the_other_dated_pair():
 
 def test_merge_reports_agreement_and_mismatch():
     specs = (
-        FieldSpec("price", lambda p: p["price"], lambda p: p["price"]),
-        FieldSpec("rsi", lambda p: p["rsi"], lambda p: p["rsi"]),
+        FieldSpec(
+            "price", fv_get=lambda p: p["price"], yh_get=lambda p: p["price"]
+        ),
+        FieldSpec(
+            "rsi", fv_get=lambda p: p["rsi"], sa_get=lambda p: p["rsi"]
+        ),
     )
-    merged = merge({"price": 10.0, "rsi": 50.0}, {"price": 10.05, "rsi": 70.0}, specs)
+    merged = merge_many(
+        {
+            YAHOO: {"price": 10.0},
+            FINVIZ: {"price": 10.05, "rsi": 70.0},
+            SA: {"rsi": 50.0},
+        },
+        specs,
+    )
     assert merged.provider is DataProvider.ALL
     assert merged.mismatches == ["rsi"]
     # No timestamps on either side, so the documented Finviz default applies.
@@ -263,12 +291,12 @@ def test_field_source_names_one_provider_and_orders_the_rest():
     cross-check (True/False) from a single reading (None).
     """
     descriptor = field_source(
-        YAHOO, [YAHOO, TRADINGVIEW, FINVIZ], False
+        YAHOO, [YAHOO, SA, FINVIZ], False
     )
     assert descriptor == {
         "source": YAHOO,
-        "supplied": [TRADINGVIEW, FINVIZ, YAHOO],
-        "compared": [TRADINGVIEW, FINVIZ, YAHOO],
+        "supplied": [FINVIZ, YAHOO, SA],
+        "compared": [FINVIZ, YAHOO, SA],
         "agreement": False,
     }
 
@@ -284,12 +312,12 @@ def test_field_source_separates_who_answered_from_who_was_judged():
     from tapebasis.reconcile import SA
 
     descriptor = field_source(
-        TRADINGVIEW,
+        SA,
         [FINVIZ, YAHOO],
         True,
-        supplied=[TRADINGVIEW, FINVIZ, YAHOO, SA],
+        supplied=[FINVIZ, YAHOO, SA],
     )
-    assert descriptor["supplied"] == [TRADINGVIEW, FINVIZ, YAHOO, SA]
+    assert descriptor["supplied"] == [FINVIZ, YAHOO, SA]
     assert descriptor["compared"] == [FINVIZ, YAHOO]
     assert descriptor["agreement"] is True
 
@@ -305,14 +333,22 @@ def test_field_source_leaves_compared_empty_when_nothing_was_judged():
     }
 
 
+def test_field_source_never_treats_none_as_an_answering_provider():
+    """NONE denotes no observation, including through a legacy supplied list."""
+    descriptor = field_source("NONE", ["NONE"], None, supplied=["NONE"])
+    assert descriptor == {
+        "source": "NONE", "supplied": [], "compared": [], "agreement": None,
+    }
+
+
 def test_compared_providers_excludes_pairs_that_reached_no_verdict():
     """Only providers on a side of a judged pair are counted as compared."""
     from tapebasis.reconcile import compare_values, compared_providers
 
     row = compare_values(
-        {TRADINGVIEW: 10.0, FINVIZ: 10.0, YAHOO: 10.0},
+        {SA: 10.0, FINVIZ: 10.0, YAHOO: 10.0},
         times={
-            TRADINGVIEW: "2026-11-03T20:00:00+00:00",
+            SA: "2026-11-03T20:00:00+00:00",
             FINVIZ: "2026-11-03T20:00:00+00:00",
             YAHOO: "2026-11-04T20:00:00+00:00",
         },
@@ -321,7 +357,7 @@ def test_compared_providers_excludes_pairs_that_reached_no_verdict():
     assert row["match"] is True
     # Yahoo sits a session away from the other two, so its pairs were not
     # judged: it supplied a reading but corroborated nothing.
-    assert compared_providers(row) == [TRADINGVIEW, FINVIZ]
+    assert compared_providers(row) == [FINVIZ, SA]
     assert compared_providers(None) == []
 
 
@@ -349,22 +385,22 @@ def test_field_of_a_compared_reading_still_names_one_source():
     specs = (
         FieldSpec(
             "price",
-            lambda p: p["price"],
-            lambda p: p["price"],
+            fv_get=lambda p: p["price"],
             yh_get=lambda p: p["price"],
             sa_get=lambda p: p["price"],
+            bb_get=lambda p: p["price"],
         ),
     )
     merged = merge_many(
         {
-            TRADINGVIEW: {"price": 10.0},
+            BLOOMBERG: {"price": 10.0},
             FINVIZ: {"price": 10.0},
             YAHOO: {"price": 10.0},
             SA: {"price": 10.0},
         },
         specs,
         times={
-            TRADINGVIEW: "2026-11-03T20:00:00+00:00",
+            BLOOMBERG: "2026-11-03T20:00:00+00:00",
             FINVIZ: "2026-11-03T21:00:00+00:00",
             YAHOO: "2026-11-03T20:00:00+00:00",
             SA: "2026-11-03T20:00:00+00:00",
@@ -372,8 +408,8 @@ def test_field_of_a_compared_reading_still_names_one_source():
     )
     assert merged.fields["price"] == {
         "source": FINVIZ,
-        "supplied": [TRADINGVIEW, FINVIZ, YAHOO, SA],
-        "compared": [TRADINGVIEW, FINVIZ, YAHOO, SA],
+        "supplied": [FINVIZ, YAHOO, SA, BLOOMBERG],
+        "compared": [FINVIZ, YAHOO, SA, BLOOMBERG],
         "agreement": True,
     }
     # The envelope serialises the descriptor verbatim: no ALL anywhere.
@@ -397,7 +433,7 @@ def test_not_comparable_field_reports_null_agreement_not_a_consent():
     from tapebasis.reconcile import compare_values
 
     row = compare_values(
-        {TRADINGVIEW: 1.1, FINVIZ: 1.1},
+        {SA: 1.1, FINVIZ: 1.1},
         not_comparable_reason="no shared definition",
     )
     assert row["match"] is None
@@ -408,20 +444,20 @@ def test_merge_three_providers_resolves_to_freshest_print():
     specs = (
         FieldSpec(
             "price",
-            lambda p: p["price"],
-            lambda p: p["price"],
+            fv_get=lambda p: p["price"],
             yh_get=lambda p: p["price"],
+            sa_get=lambda p: p["price"],
         ),
     )
     merged = merge_many(
         {
-            TRADINGVIEW: {"price": 10.0},
+            SA: {"price": 10.0},
             FINVIZ: {"price": 10.1},
             YAHOO: {"price": 10.2},
         },
         specs,
         times={
-            TRADINGVIEW: "2026-11-03T20:00:00+00:00",
+            SA: "2026-11-03T20:00:00+00:00",
             FINVIZ: "2026-11-03T20:30:00+00:00",
             YAHOO: "2026-11-03T21:00:00+00:00",
         },
@@ -435,8 +471,8 @@ def test_merge_three_providers_resolves_to_freshest_print():
     # the field is a reported disagreement, not a joint product.
     assert merged.fields["price"] == {
         "source": YAHOO,
-        "supplied": [TRADINGVIEW, FINVIZ, YAHOO],
-        "compared": [TRADINGVIEW, FINVIZ, YAHOO],
+        "supplied": [FINVIZ, YAHOO, SA],
+        "compared": [FINVIZ, YAHOO, SA],
         "agreement": False,
     }
 
@@ -448,48 +484,67 @@ def test_default_order_is_documented_and_stable():
         FINVIZ, TRADINGVIEW, YAHOO, "SA", "INVESTING", "BLOOMBERG"
     )
     merged = merge_many(
-        {FINVIZ: {"price": 10.1}, TRADINGVIEW: {"price": 10.0}, YAHOO: {"price": 10.2}},
-        (FieldSpec("price", lambda p: p["price"], lambda p: p["price"]),),
+        {
+            FINVIZ: {"price": 10.1},
+            INVESTING: {"price": 10.0},
+            YAHOO: {"price": 10.2},
+        },
+        (
+            FieldSpec(
+                "price",
+                fv_get=lambda p: p["price"],
+                yh_get=lambda p: p["price"],
+                investing_get=lambda p: p["price"],
+            ),
+        ),
     )
     assert merged.chosen == FINVIZ
     assert merged.data["price"] == 10.1
 
 
 def test_merge_falls_back_to_single_provider():
-    specs = (FieldSpec("price", lambda p: p["price"], lambda p: p["price"]),)
-    merged = merge(None, {"price": 10.0}, specs)
-    assert merged.provider is DataProvider.FINVIZ
+    merged = merge_many({YAHOO: {"price": 10.0}}, ())
+    assert merged.provider is DataProvider.YAHOO
     assert merged.data == {"price": 10.0}
     assert merged.fields["price"] == {
-        "source": FINVIZ,
-        "supplied": [FINVIZ],
+        "source": YAHOO,
+        "supplied": [YAHOO],
         "compared": [],
         "agreement": None,
     }
 
 
 def test_merge_none_when_all_empty():
-    merged = merge(None, None, ())
+    merged = merge_many({YAHOO: None, FINVIZ: None}, ())
     assert merged.provider is DataProvider.NONE
 
 
-def test_merge_keeps_fields_only_one_side_offers():
-    merged = merge(
-        {"price": 10.0, "tv_only": "x"},
-        {"price": 10.0, "fv_only": "y"},
-        (FieldSpec("price", lambda p: p["price"], lambda p: p["price"]),),
-        tv_shape=lambda p: {"tv_only": p["tv_only"]},
-        fv_shape=lambda p: {"fv_only": p["fv_only"]},
+def test_merge_keeps_fields_only_one_provider_offers():
+    """Independent extra fields retain their active provider provenance."""
+    merged = merge_many(
+        {
+            YAHOO: {"price": 10.0, "yahoo_only": "x"},
+            FINVIZ: {"price": 10.0, "finviz_only": "y"},
+        },
+        (
+            FieldSpec(
+                "price", fv_get=lambda p: p["price"], yh_get=lambda p: p["price"]
+            ),
+        ),
+        shapes={
+            YAHOO: lambda p: {"yahoo_only": p["yahoo_only"]},
+            FINVIZ: lambda p: {"finviz_only": p["finviz_only"]},
+        },
     )
-    assert merged.data["tv_only"] == "x"
-    assert merged.data["fv_only"] == "y"
-    assert merged.fields["tv_only"] == {
-        "source": TRADINGVIEW,
-        "supplied": [TRADINGVIEW],
+    assert merged.data["yahoo_only"] == "x"
+    assert merged.data["finviz_only"] == "y"
+    assert merged.fields["yahoo_only"] == {
+        "source": YAHOO,
+        "supplied": [YAHOO],
         "compared": [],
         "agreement": None,
     }
-    assert merged.fields["fv_only"] == {
+    assert merged.fields["finviz_only"] == {
         "source": FINVIZ,
         "supplied": [FINVIZ],
         "compared": [],
@@ -499,8 +554,19 @@ def test_merge_keeps_fields_only_one_side_offers():
 
 def test_merge_carries_yahoo_only_fields():
     merged = merge_many(
-        {TRADINGVIEW: {"price": 10.0}, FINVIZ: {"price": 10.0}, YAHOO: {"price": 10.0, "yh_only": "z"}},
-        (FieldSpec("price", lambda p: p["price"], lambda p: p["price"]),),
+        {
+            SA: {"price": 10.0},
+            FINVIZ: {"price": 10.0},
+            YAHOO: {"price": 10.0, "yh_only": "z"},
+        },
+        (
+            FieldSpec(
+                "price",
+                fv_get=lambda p: p["price"],
+                yh_get=lambda p: p["price"],
+                sa_get=lambda p: p["price"],
+            ),
+        ),
         shapes={YAHOO: lambda p: {"yh_only": p["yh_only"]}},
     )
     assert merged.data["yh_only"] == "z"
@@ -516,21 +582,21 @@ def test_uncontested_field_comes_from_the_freshest_provider():
     """``setdefault`` makes the first writer win, so the order has to be newest first.
 
     This iterated ``reversed(order)`` while claiming the opposite, which let the
-    stalest provider fill every field the spec list did not compare. Live, that
-    served a 4-day-old TradingView sector over a fresh Finviz one.
+    stalest provider fill every field the spec list did not compare. Regression
+    coverage must keep a stale sector from replacing a fresh Finviz in live code.
     """
     merged = merge_many(
         {
-            TRADINGVIEW: {"price": 10.0, "sector": "stale-sector"},
+            SA: {"price": 10.0, "sector": "stale-sector"},
             FINVIZ: {"price": 10.0, "sector": "fresh-sector"},
         },
-        (FieldSpec("price", lambda p: p["price"], lambda p: p["price"]),),
+        (FieldSpec("price", fv_get=lambda p: p["price"], sa_get=lambda p: p["price"]),),
         shapes={
-            TRADINGVIEW: lambda p: {"sector": p["sector"]},
+            SA: lambda p: {"sector": p["sector"]},
             FINVIZ: lambda p: {"sector": p["sector"]},
         },
         times={
-            TRADINGVIEW: "2026-11-03T20:00:00+00:00",
+            SA: "2026-11-03T20:00:00+00:00",
             FINVIZ: "2026-11-03T21:00:00+00:00",
         },
     )
@@ -547,10 +613,10 @@ def test_uncontested_field_comes_from_the_freshest_provider():
 def test_uncontested_field_falls_back_to_the_documented_order_on_a_tie():
     """With no print-time difference, DEFAULT_ORDER decides, not iteration order."""
     merged = merge_many(
-        {TRADINGVIEW: {"price": 10.0, "sector": "tv"}, FINVIZ: {"price": 10.0, "sector": "fv"}},
-        (FieldSpec("price", lambda p: p["price"], lambda p: p["price"]),),
+        {SA: {"price": 10.0, "sector": "sa"}, FINVIZ: {"price": 10.0, "sector": "fv"}},
+        (FieldSpec("price", fv_get=lambda p: p["price"], sa_get=lambda p: p["price"]),),
         shapes={
-            TRADINGVIEW: lambda p: {"sector": p["sector"]},
+            SA: lambda p: {"sector": p["sector"]},
             FINVIZ: lambda p: {"sector": p["sector"]},
         },
     )
@@ -561,50 +627,78 @@ def test_uncontested_field_falls_back_to_the_documented_order_on_a_tie():
 # ── pair semantics ──────────────────────────────────────────────────────────
 
 
-def test_not_attempted_is_not_reported_as_an_error():
-    pair = single(FINVIZ, {"a": 1})
-    assert pair.provider is DataProvider.FINVIZ
-    # Finviz-only capability: the other two were never attempted -> no error noise.
+def test_single_active_provider_marks_others_not_attempted():
+    pair = single(YAHOO, {"price": 331.9, "previous_close": 338.32})
+    assert pair.provider is DataProvider.YAHOO
+    assert pair.answered == [YAHOO]
+    assert pair.payload(YAHOO)["price"] == 331.9
     assert pair.errors == []
     assert pair.tv.error["code"] == "NOT_ATTEMPTED"
-    assert pair.yh.error["code"] == "NOT_ATTEMPTED"
-
-
-def test_single_tradingview_marks_others_not_attempted():
-    pair = single(TRADINGVIEW, {"a": 1})
-    assert pair.provider is DataProvider.TRADINGVIEW
     assert pair.fv.error["code"] == "NOT_ATTEMPTED"
-    assert pair.yh.error["code"] == "NOT_ATTEMPTED"
 
 
 @pytest.mark.asyncio
-async def test_ask_runs_all_and_survives_one_failure():
-    """One leg erroring is served, but the coverage claim must not say ALL.
+async def test_disabled_tradingview_is_outside_call_scope():
+    """Only the retired callback does not run or enter requested scope."""
+    calls = 0
 
-    This used to assert ``ALL``, which was a false coverage claim: Finviz was
-    asked, Finviz failed, and the response still told the reader every provider
-    had answered.
-    """
-    async def good():
-        return {"v": 1}
+    async def retired_call():
+        """Fail rather than permit a disabled adapter invocation."""
+        nonlocal calls
+        calls += 1
+        raise AssertionError("disabled TradingView callback was invoked")
 
-    async def bad():
+    pair = await ask(retired_call)
+    assert calls == 0
+    assert pair.asked == []
+    assert pair.answered == []
+    assert pair.provider is DataProvider.NONE
+    assert pair.errors == []
+    assert pair.tv.provider == TRADINGVIEW
+    assert not pair.tv.ok
+    assert pair.tv.error == {
+        "provider": TRADINGVIEW,
+        "code": "NOT_ATTEMPTED",
+        "message": "TRADINGVIEW has no endpoint for this request",
+    }
+
+
+@pytest.mark.asyncio
+async def test_active_ask_runs_every_leg_and_survives_one_failure():
+    """One active failure is visible, while all other active legs still answer."""
+
+    async def finviz_quote():
         raise RuntimeError("nope")
 
-    pair = await ask(good, bad, good)
-    assert pair.tv.ok and not pair.fv.ok and pair.yh.ok
-    assert pair.asked == [TRADINGVIEW, FINVIZ, YAHOO]
+    async def yahoo_quote():
+        return {"price": 331.9}
+
+    async def stockanalysis_quote():
+        return {"price": 331.91}
+
+    pair = await ask(
+        None,
+        finviz_quote,
+        yahoo_quote,
+        sa_fn=stockanalysis_quote,
+    )
+    assert not pair.fv.ok and pair.yh.ok and pair.sa.ok
+    assert pair.asked == [FINVIZ, YAHOO, SA]
+    assert pair.answered == [YAHOO, SA]
     assert pair.provider is DataProvider.PARTIAL
-    assert pair.errors[0]["provider"] == FINVIZ
+    assert [error["provider"] for error in pair.errors] == [FINVIZ]
+    assert TRADINGVIEW not in pair.asked
 
 
 @pytest.mark.asyncio
-async def test_ask_with_missing_provider_is_not_an_error():
-    async def good():
-        return {"v": 1}
+async def test_ask_with_missing_active_provider_is_not_an_error():
+    async def yahoo_quote():
+        return {"price": 331.9}
 
-    pair = await ask(good, None)
-    assert pair.provider is DataProvider.TRADINGVIEW
+    pair = await ask(fv_fn=yahoo_quote, yahoo_fn=None)
+    assert pair.provider is DataProvider.FINVIZ
+    assert pair.asked == [FINVIZ]
+    assert pair.answered == [FINVIZ]
     assert pair.errors == []
     assert pair.yh.error["code"] == "NOT_ATTEMPTED"
 
@@ -613,22 +707,24 @@ async def test_ask_with_missing_provider_is_not_an_error():
 async def test_ask_reports_not_applicable_without_an_error():
     from tapebasis.providers_state import NotApplicable
 
-    async def good():
-        return {"v": 1}
+    async def yahoo_quote():
+        return {"price": 331.9}
 
     async def not_carried():
         raise NotApplicable(FINVIZ, "Finviz does not carry spot gold")
 
-    pair = await ask(good, not_carried, good)
-    assert pair.provider is DataProvider.ALL
-    assert pair.errors == []
+    pair = await ask(fv_fn=not_carried, yahoo_fn=yahoo_quote)
     assert pair.fv.error["code"] == "NOT_ATTEMPTED"
+    assert pair.asked == [YAHOO]
+    assert pair.answered == [YAHOO]
+    assert pair.provider is DataProvider.YAHOO
+    assert pair.errors == []
 
 
 def test_finalize_override_data_and_provider():
     pair = Pair(
         attempts={
-            TRADINGVIEW: _ok(TRADINGVIEW, {"a": 1}),
+            SA: _ok(SA, {"a": 1}),
             FINVIZ: _ok(FINVIZ, {"a": 1}),
         }
     )
@@ -640,7 +736,7 @@ def test_finalize_override_data_and_provider():
 def test_additional_errors_preserve_primary_failures_and_extra_contract():
     """Secondary failures append without changing existing extra error behavior."""
     pair = Pair(attempts={
-        TRADINGVIEW: _ok(TRADINGVIEW, {"a": 1}),
+        SA: _ok(SA, {"a": 1}),
         FINVIZ: _fail(FINVIZ, "primary failure"),
     })
     replacement = [{

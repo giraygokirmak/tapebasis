@@ -4,7 +4,7 @@ This exists because "which provider's price is fresher?" is only answerable if
 both sides report *when the print happened*, in a comparable form. Providers
 express that differently:
 
-* Yahoo (the TradingView leg) reports ``meta.regularMarketTime`` as a Unix
+* Yahoo reports ``meta.regularMarketTime`` as a Unix
   epoch second.
 * Finviz reports a rendered string such as ``"Nov 03 • 3:59 PM ET"``.
 

@@ -32,6 +32,7 @@ from __future__ import annotations
 
 import http.cookiejar
 import json
+import math
 import threading
 import time
 import urllib.parse
@@ -136,16 +137,19 @@ def _fetch(url: str) -> dict:
 
 
 def _fmt_expiry(ts: Optional[int]) -> Optional[str]:
+    """Format a Unix expiry timestamp as a UTC date, or preserve its absence."""
     if ts is None:
         return None
     return time.strftime("%Y-%m-%d", time.gmtime(ts))
 
 
 def _safe_round(value, ndigits: int = 4):
+    """Return a rounded finite numeric value, or None for an invalid input."""
     if value is None:
         return None
     try:
-        return round(float(value), ndigits)
+        rounded = round(float(value), ndigits)
+        return rounded if math.isfinite(rounded) else None
     except (TypeError, ValueError):
         return None
 

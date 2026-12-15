@@ -57,10 +57,12 @@ _budget = {"day": "", "used": 0}
 
 
 def _today() -> str:
+    """Return the current UTC day used to reset the daily request budget."""
     return datetime.now(timezone.utc).strftime("%Y-%m-%d")
 
 
 def _budget_left() -> int:
+    """Return requests left today, resetting the local counter at UTC midnight."""
     limit = int(os.environ.get("MARKETAUX_DAILY_BUDGET", "90"))
     if _budget["day"] != _today():
         _budget["day"] = _today()
@@ -155,6 +157,7 @@ def _get_articles(symbol: Optional[str], category: str) -> tuple[list[dict], str
 
 
 def _clean_text(text: str) -> str:
+    """Return article text without HTML markup or common HTML entities."""
     import re
     text = re.sub(r"<[^>]+>", "", text or "")
     for entity, char in (("&amp;", "&"), ("&lt;", "<"), ("&gt;", ">"), ("&nbsp;", " ")):
@@ -178,6 +181,7 @@ _BEARISH_KEYWORDS = [
 
 
 def _keyword_score(text: str) -> float:
+    """Return a whole-word bullish-to-bearish balance in the range -1 to 1."""
     import re
 
     # Whole-word matching only: bare substring checks scored "up" inside
@@ -193,6 +197,7 @@ def _keyword_score(text: str) -> float:
 
 
 def _label(score: float) -> str:
+    """Convert the article score to its public directional sentiment label."""
     if score > 0.2:
         return "Strongly Bullish"
     elif score > 0.05:

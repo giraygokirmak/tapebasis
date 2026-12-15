@@ -187,7 +187,7 @@ async def test_stock_prices_stops_asking_bloomberg_when_the_budget_is_spent(
     monkeypatch,
 ):
     """Four tickers must not hold the response open for 4 x 10 s of pacing."""
-    from tapebasis import bb_access, fv_access, sa_access, tv_access, yh_access
+    from tapebasis import bb_access, fv_access, sa_access, yh_access
     from tapebasis import tools_market
     from tapebasis.symbols import Resolution
 
@@ -208,7 +208,11 @@ async def test_stock_prices_stops_asking_bloomberg_when_the_budget_is_spent(
             "query": symbol,
             "ticker": symbol,
             "TRADINGVIEW": Resolution(
-                query=symbol, provider="TRADINGVIEW", symbol=f"NASDAQ:{symbol}"
+                query=symbol,
+                provider="TRADINGVIEW",
+                method="none",
+                asset_class="disabled",
+                note="disabled provider is outside batch call scope",
             ),
             "FINVIZ": Resolution(query=symbol, provider="FINVIZ", symbol=symbol),
             "YAHOO": Resolution(query=symbol, provider="YAHOO", symbol=symbol),
@@ -226,24 +230,12 @@ async def test_stock_prices_stops_asking_bloomberg_when_the_budget_is_spent(
     monkeypatch.setattr(tools_market, "BLOOMBERG_DEADLINE_SECONDS", 5.0)
     monkeypatch.setattr(bb_access, "quote", slow_bloomberg)
 
-    async def tv_quotes(tickers):
-        return {
-            t.split(":", 1)[-1]: {
-                "name": t.split(":", 1)[-1],
-                "ticker": t,
-                "close": 331.9,
-                "change": -1.9,
-            }
-            for t in tickers
-        }
-
     async def yh_row(symbol):
         return {"price": 331.9, "change_pct": -1.9, "market_time": 1793739601}
 
     async def sa_row(symbol):
         return {"price": 331.9, "change_percent": -1.9, "price_timestamp": None}
 
-    monkeypatch.setattr(tv_access, "quotes", tv_quotes)
     monkeypatch.setattr(yh_access, "quote", yh_row)
     monkeypatch.setattr(sa_access, "quote", sa_row)
 
@@ -268,3 +260,13 @@ async def test_stock_prices_stops_asking_bloomberg_when_the_budget_is_spent(
     assert elapsed < 2.0, "the Bloomberg leg held the response open past its budget"
     assert any("budget" in w for w in result["warnings"]), "the cut-off tickers must be stated"
     assert len(result["data"]) == 4
+    assert "TRADINGVIEW" not in result["sources"]
+    assert "TRADINGVIEW" not in result["providers_answered"]
+    assert all(error["provider"] != "TRADINGVIEW" for error in result["errors"])
+    for row in result["data"]:
+        assert "TRADINGVIEW" not in row["asked"]
+        assert "TRADINGVIEW" not in row["providers_answered"]
+        assert "TRADINGVIEW" not in row["misses"]
+        assert all(error["provider"] != "TRADINGVIEW" for error in row["errors"])
+        for comparison in row["comparisons"].values():
+            assert "TRADINGVIEW" not in comparison["values"]

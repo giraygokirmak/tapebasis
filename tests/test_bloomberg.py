@@ -84,9 +84,9 @@ def test_bloomberg_is_the_fourth_leg_and_loses_any_tie_break():
 def test_a_delayed_print_is_not_comparable_not_a_disagreement():
     """15 minutes apart is a different observation, and the reason says why."""
     row = compare_values(
-        {"TRADINGVIEW": 349.51, "BLOOMBERG": 348.2},
+        {"YAHOO": 349.51, "BLOOMBERG": 348.2},
         times={
-            "TRADINGVIEW": "2026-11-05T14:00:00+00:00",
+            "YAHOO": "2026-11-05T14:00:00+00:00",
             "BLOOMBERG": "2026-11-05T13:45:00+00:00",
         },
         max_skew_seconds=900.0,
@@ -98,15 +98,15 @@ def test_a_delayed_print_is_not_comparable_not_a_disagreement():
     assert "do not describe the same observation" in reason
     assert "exchange-delayed" in reason
     # Both readings stay visible: the delay hides neither number.
-    assert row["values"] == {"TRADINGVIEW": 349.51, "BLOOMBERG": 348.2}
+    assert row["values"] == {"YAHOO": 349.51, "BLOOMBERG": 348.2}
 
 
 def test_a_closed_market_lets_bloomberg_agree_with_the_others():
     """At the close there is one print instant, so the leg is comparable."""
     row = compare_values(
-        {"TRADINGVIEW": 349.51, "BLOOMBERG": 349.51},
+        {"YAHOO": 349.51, "BLOOMBERG": 349.51},
         times={
-            "TRADINGVIEW": "2026-11-04T20:58:30+00:00",
+            "YAHOO": "2026-11-04T20:58:30+00:00",
             "BLOOMBERG": "2026-11-04T20:58:00+00:00",
         },
         max_skew_seconds=900.0,
@@ -136,6 +136,7 @@ def test_a_closed_market_lets_bloomberg_agree_with_the_others():
         ("XAUUSD", "XAUUSD:CUR"),
         ("BTCUSD", "XBTUSD:CUR"),
         ("CL1", "CL1:COM"),
+        ("CL1!", "CL1:COM"),
         ("GC", "GC1:COM"),
         ("AAPL:US", "AAPL:US"),
     ],
@@ -339,6 +340,17 @@ def test_a_declined_instrument_is_refused_not_guessed(requested):
         bb_access.to_bloomberg(requested)
     assert getattr(excinfo.value, "code", None) is None
     assert "WTI" in str(excinfo.value) or "Brent" in str(excinfo.value) or "spot" in str(excinfo.value)
+
+
+def test_explicit_bloomberg_suffix_is_not_a_generated_equity_slug():
+    """An explicit class-suffixed id differs from a guessed bare US ticker."""
+    explicit = bb_access.resolve_bloomberg("AAPL:US")
+    generated = bb_access.resolve_bloomberg("AAPL")
+    registry = bb_access.resolve_bloomberg("XAUUSD")
+
+    assert (explicit.symbol, explicit.method) == ("AAPL:US", "explicit")
+    assert generated.method == "mechanical"
+    assert registry.symbol == "XAUUSD:CUR"
 
 
 def test_the_report_and_the_fetch_are_the_same_identity():

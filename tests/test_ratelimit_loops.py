@@ -80,7 +80,7 @@ def test_the_same_loop_reuses_its_primitives():
 @pytest.mark.asyncio
 async def test_limiter_primitives_come_from_the_running_loop():
     """The primitives are created inside the loop that will use them."""
-    paced = limiter("TRADINGVIEW")
+    paced = limiter("YAHOO")
     loop = asyncio.get_running_loop()
     assert paced._semaphore is not None
     assert loop in paced._per_loop

@@ -22,17 +22,13 @@ Every setting is optional. Defaults are chosen so a bare `pip install` works.
 
 See [Health Monitor](Health-Monitor).
 
-## Rate limiting (every provider)
+## Rate limiting for configured market comparisons and Equibles
 
-Every market-comparison upstream is undocumented and rate-limited by its owner, so **every** request
-(TradingView scanner, TradingView chart websocket, Finviz HTML/JSON, Yahoo chart API, StockAnalysis
-quote API, Bloomberg quote pages) passes through a per-provider limiter ([`ratelimit.py`](https://github.com/giraygokirmak/tapebasis/blob/main/src/tapebasis/ratelimit.py)). The documented Equibles API is the exception to scraping, not to pacing: its authenticated reads use the same limiter, but do not retry after daily-quota exhaustion.
+Every active market-comparison upstream is undocumented and rate-limited by its owner, so every
+request to Finviz, Yahoo, StockAnalysis, Investing.com or Bloomberg passes through a per-provider limiter ([`ratelimit.py`](https://github.com/giraygokirmak/tapebasis/blob/main/src/tapebasis/ratelimit.py)). The documented Equibles API is the exception to scraping, not to pacing: its authenticated reads use the same limiter, but do not retry after daily-quota exhaustion.
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
-| `TAPEBASIS_TV_MIN_INTERVAL` | `0.5` | Minimum seconds between TradingView request starts |
-| `TAPEBASIS_TV_MAX_INFLIGHT` | `2` | Max concurrent TradingView requests |
-| `TAPEBASIS_TV_MAX_RETRIES` | `2` | Retries per TradingView request |
 | `TAPEBASIS_FINVIZ_MIN_INTERVAL` | `0.35` | Minimum seconds between Finviz request starts |
 | `TAPEBASIS_FINVIZ_MAX_INFLIGHT` | `2` | Max concurrent Finviz requests |
 | `TAPEBASIS_FINVIZ_MAX_RETRIES` | `2` | Retries per Finviz request |
@@ -65,8 +61,7 @@ quote API, Bloomberg quote pages) passes through a per-provider limiter ([`ratel
 
 Some behaviours are not configurable, because they are safety properties rather than tuning knobs:
 
-- **A shared, exponential cooldown.** After a `429` (or a websocket `invalid symbol` / `resolve
-  error`), the provider is paused for the whole process: 5 s, doubling to a 120 s ceiling, with
+- **A shared, exponential cooldown.** After a `429`, the provider is paused for the whole process: 5 s, doubling to a 120 s ceiling, with
   jitter, decaying on success. One blocked request protects every later caller instead of each one
   rediscovering the block.
 - **A bounded Bloomberg circuit.** Two successive real upstream failures pause new work for 60 seconds;
@@ -77,8 +72,8 @@ Some behaviours are not configurable, because they are safety properties rather 
   pacing keeps its existing behavior. Failure and cooldown thresholds are fixed, not public tuning
   knobs.
 - **A short TTL cache**, so a quote asked twice in one agent turn does not reach the network twice.
-  Every provider has one: TradingView 15 s (scanner) and 120 s (chart), Finviz 30 s, Yahoo 15 s,
-  StockAnalysis 20 s, Investing 20 s for quote pages and 600 s for native search, Bloomberg 60 s.
+  Each active provider has its own TTL. Finviz and Yahoo use 30 s and 15 s,
+  StockAnalysis 20 s, Investing 20 s for quote pages and 600 s for native search, and Bloomberg 60 s.
 - **A paced request, waited for once.** A provider request waits its turn in the shared limiter, and
   the request body does not wait a second time. Waiting in both places cost a full extra
   `min_interval` on every single call.
@@ -168,12 +163,10 @@ remembered reset and blocker are in-memory only, so a restart or another worker 
 | --- | --- | --- |
 | `TAPEBASIS_BLOCKING_THREADS` | `4` | Worker ceiling for the pool that runs blocking provider calls |
 
-Half of the provider layer is synchronous: TradingView's screener posts with `requests` and sleeps
-through its own backoff, its history path opens `urllib`, and the EGX, options and backtest services
-do the same. Each of those has to be moved off the event loop. They used `asyncio.to_thread`, which
-runs on the loop's default executor, shared with everything else that pool serves: twelve workers on
-an eight-core host, and a whole-market screen can occupy every one of them for seconds while a fast
-path that needs one thread queues behind it.
+Several provider and local-computation paths are synchronous: direct public API reads, Finviz
+page parsing, and option or backtest computations can block a worker. They must be moved off the event
+loop. Default `asyncio.to_thread` execution shares the loop's general-purpose pool, which can delay
+an unrelated fast path behind a slow screen.
 
 Blocking provider work therefore gets its own pool with its own ceiling
 ([`blocking_pool.py`](https://github.com/giraygokirmak/tapebasis/blob/main/src/tapebasis/blocking_pool.py)).
@@ -203,30 +196,17 @@ more upstream requests. `FINVIZ_CACHE_TTL=30` is a deliberate middle ground.
 `FINVIZ_TIMEOUT=25` is a fail-fast ceiling: the fan-out waits for the slowest leg, so a hanging Finviz
 sets the latency of a response that the other providers could have answered in a second.
 
-## TradingView provider layer
+## Legacy compatibility
 
-The legacy `TRADINGVIEW_MCP_*` variables tune the technical-analysis/backtest services inside the
-provider package. The scanner, the chart websocket and every tool-level fan-out use the
-`TAPEBASIS_TV_*` limiters above; setting these does not change how often tools hit upstreams.
-
-| Variable | Default | Purpose |
-| --- | --- | --- |
-| `TRADINGVIEW_MCP_MIN_INTERVAL_S` | `0.5` | Minimum seconds between analysis-call starts |
-| `TRADINGVIEW_MCP_MAX_INFLIGHT` | `2` | Max concurrent analysis calls |
-| `TRADINGVIEW_MCP_RETRY_DELAYS` | `1.0,4.0` | Retry backoff schedule (seconds, comma-separated) |
-| `TRADINGVIEW_MCP_RETRY_JITTER` | `0.2` | ±20 % jitter so parallel callers do not retry in lockstep |
-| `TRADINGVIEW_MCP_SOCKET_TIMEOUT` | `20` | Socket timeout (s) |
-| `TRADINGVIEW_MCP_CACHE_TTL` | `60` | Successful-result cache lifetime (s) |
-| `TRADINGVIEW_MCP_STALE_TTL` | `21600` | How long a cached result may still be served (6 h) |
-| `TRADINGVIEW_MCP_FAILURE_COOLDOWN_S` | `15` | Pause after a failure before retrying |
-| `TRADINGVIEW_MCP_BATCH_BUDGET_S` | provider default | Wall-clock budget for one batch of analysis calls |
-| `TRADINGVIEW_MCP_BATCH_MAX_CONSECUTIVE_FAILS` | provider default | Abort a batch after this many consecutive failures |
+Legacy disabled capabilities have no network access, service settings, limiter or replacement
+provider. Their local status is documented in [Response Contract](Response-Contract). The active
+provider and direct API settings above are unchanged.
 
 ## News and sentiment
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
-| `MARKETAUX_API_TOKEN` | - | **Optional.** Licensed Marketaux news + entity sentiment |
+| `MARKETAUX_API_TOKEN` | - | **Optional.** Direct Marketaux news and entity sentiment under that provider's API terms |
 | `MARKETAUX_DAILY_BUDGET` | `90` | Marketaux request cap per day |
 
 Neither is required. Without a token, sentiment is scored locally from Finviz headlines and
@@ -250,8 +230,6 @@ FINVIZ_CACHE_TTL=30
 FINVIZ_TIMEOUT=25
 
 # Per-provider pacing
-TAPEBASIS_TV_MIN_INTERVAL=0.5
-TAPEBASIS_TV_MAX_INFLIGHT=2
 TAPEBASIS_FINVIZ_MIN_INTERVAL=0.35
 TAPEBASIS_FINVIZ_MAX_INFLIGHT=2
 TAPEBASIS_YAHOO_MIN_INTERVAL=1.0
@@ -277,7 +255,7 @@ TAPEBASIS_EQUIBLES_CACHE_TTL=900
 TAPEBASIS_EQUIBLES_MIN_INTERVAL=1.0
 TAPEBASIS_EQUIBLES_MAX_INFLIGHT=1
 
-# Optional: licensed news + sentiment
+# Optional: direct Marketaux news + entity sentiment
 # MARKETAUX_API_TOKEN=
 MARKETAUX_DAILY_BUDGET=90
 ```
@@ -299,7 +277,8 @@ invalidate a downloaded inline image. Directory write and cleanup races can temp
 limit until the next successful cleanup. `FINVIZ_CHART_MAX_FILES` is not configurable.
 
 Both live under `~/.tapebasis` by default; in Docker that is the `tapebasis-state` volume. The image
-itself receives only the installed package, including its coinlist text data. Runtime state under
+itself receives only the installed package. Removed legacy coin lists are not package inputs.
+Runtime state under
 `.tapebasis` is excluded from the Docker build context.
 
 ## Symbol resolution cache

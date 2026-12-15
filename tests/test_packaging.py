@@ -9,13 +9,17 @@ client through the locally built wheel.
 from __future__ import annotations
 
 import asyncio
+from email.parser import BytesParser
+from email.policy import default
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
 import tarfile
+from zipfile import ZipFile
 
 import pytest
 
@@ -111,6 +115,58 @@ def test_sdist_includes_the_reviewed_changelog(distributions):
     archive = next(path for path in distributions if path.suffix == ".gz")
     with tarfile.open(archive, "r:gz") as source:
         assert any(member.name.endswith("/CHANGELOG.md") for member in source.getmembers())
+
+
+def test_artifacts_exclude_retired_tradingview_code_and_dependencies(distributions):
+    """Built distributions retain compatibility guards, never retired transports."""
+    forbidden_dependencies = {"tradingview-screener", "tradingview-ta", "websocket-client"}
+    required_modules = {
+        "tapebasis/providers/finviz/core/services/screener_service.py",
+        "tapebasis/services/backtest_service.py",
+        "tapebasis/services/options_service.py",
+        "tapebasis/tools_tradingview.py",
+        "tapebasis/tv_access.py",
+    }
+    for artifact in distributions:
+        if artifact.suffix == ".whl":
+            with ZipFile(artifact) as archive:
+                names = archive.namelist()
+                metadata_name = next(
+                    name for name in names if name.endswith(".dist-info/METADATA")
+                )
+                metadata = BytesParser(policy=default).parsebytes(
+                    archive.read(metadata_name)
+                )
+            module_names = set(names)
+        else:
+            with tarfile.open(artifact, "r:gz") as archive:
+                members = [member for member in archive.getmembers() if member.isfile()]
+                metadata_member = next(
+                    member for member in members if member.name.endswith("/PKG-INFO")
+                )
+                metadata = BytesParser(policy=default).parsebytes(
+                    archive.extractfile(metadata_member).read()
+                )
+            module_names = {
+                member.name.split("/", 1)[1].removeprefix("src/")
+                for member in members if "/" in member.name
+            }
+
+        assert required_modules <= module_names
+        # Documentation and this test may mention retired capabilities in an
+        # sdist. Only provider files can restore access or ship its lists.
+        retired_hits = [
+            name for name in module_names
+            if name.startswith("tapebasis/providers/tradingview/")
+        ]
+        assert retired_hits == []
+        assert not any("/coinlist/" in name for name in module_names)
+        dependencies = {
+            re.match(r"[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?", requirement).group()
+            .lower().replace("_", "-")
+            for requirement in metadata.get_all("Requires-Dist", [])
+        }
+        assert dependencies.isdisjoint(forbidden_dependencies)
 
 
 def test_uvx_local_wheel_needs_no_publish_credentials(distributions, tmp_path):

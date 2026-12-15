@@ -4,8 +4,7 @@ Every provider used to build a fresh ``httpx.AsyncClient`` per request, so each
 call paid a new TCP and TLS handshake. Measured against the live upstreams, that
 handshake was the largest single term in a warm response: a Yahoo chart request
 took 1324-2019 ms with a fresh client and 62-70 ms on a reused connection,
-TradingView's symbol search 5555 ms versus 80-284 ms, and Yahoo's symbol search
-5508 ms versus 56-61 ms.
+and Yahoo's symbol search took 5508 ms versus 56-61 ms.
 
 One client per upstream is also what the limiter already assumed: pacing bounds
 how often this process knocks, so there is no reason to throw the connection
@@ -32,7 +31,7 @@ import httpx
 
 #: Default timeout for a pooled client. Every call site passes its own timeout on
 #: the request, because the upstreams differ (15 s for a JSON endpoint, 25-30 s
-#: for a scanner POST or an HTML page); this value only covers a call that forgot
+#: for a provider POST or an HTML page); this value only covers a call that forgot
 #: to. It is deliberately not the shortest anywhere: a pooled client that timed
 #: out earlier than the caller asked would turn a slow page into a false failure.
 DEFAULT_TIMEOUT = 30.0
@@ -45,9 +44,6 @@ _CLIENTS: "weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, dict[str, httpx.
 #: absent on purpose: it is fetched with ``curl_cffi``, whose resolver is libcurl,
 #: so an ``getaddrinfo`` warm-up here does nothing for it.
 _WARM_ORIGINS: tuple[str, ...] = (
-    "www.tradingview.com",
-    "scanner.tradingview.com",
-    "symbol-search.tradingview.com",
     "finviz.com",
     "query1.finance.yahoo.com",
     "query2.finance.yahoo.com",
@@ -69,7 +65,7 @@ def shared_client(
     """The pooled client for *key* on the running loop, created on first use.
 
     Args:
-        key: Upstream name (``"yahoo"``, ``"tradingview"``, ...). Providers that
+        key: Upstream name (``"yahoo"``, ``"finviz"``, ...). Providers that
             share an origin share a key on purpose, so one pool serves them.
         timeout: Client default timeout. A call site that needs a different one
             passes ``timeout=`` on the request instead of making a second pool.

@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import pytest
 
-from tapebasis.providers.tradingview.core.services import backtest_service
+from tapebasis.services import backtest_service
 
 
 def _candles() -> list[dict]:

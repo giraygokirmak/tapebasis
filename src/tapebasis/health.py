@@ -1,8 +1,8 @@
 """Upstream health and schema-drift monitor.
 
-Every market-comparison provider scrapes or calls an undocumented upstream
-(finviz.com's HTML and unversioned JSON islands, TradingView's scanner and symbol
-search, Yahoo's chart API, stockanalysis.com's quote API). Any of them can change
+Every market-comparison provider scrapes or calls an upstream without a
+stability guarantee (finviz.com's HTML and unversioned JSON islands, Yahoo's
+chart API and stockanalysis.com's quote API). Any of them can change
 a path, a JSON key or a status code without notice. When that happens, tools start
 failing or silently returning zeros. Equibles instead uses documented,
 authenticated REST and has a separate local configuration probe.
@@ -54,15 +54,24 @@ INVESTING = "INVESTING"
 #: Equibles instead has a quota-free local configuration check. Keeping this
 #: transport-specific set separate from the monitored set avoids treating a
 #: browser-fingerprinted local probe as though it used plain HTTP.
+DISABLED_PROVIDERS: dict[str, str] = {
+    "TRADINGVIEW": (
+        "TradingView scanner, symbol-search, pages and data feeds are disabled by "
+        "policy. The server does not substitute another package for those endpoints."
+    )
+}
+
 PLAIN_HTTP_PROVIDERS: tuple[str, ...] = tuple(
-    p for p in PROVIDER_ORDER if p not in {"BLOOMBERG", "INVESTING", "EQUIBLES"}
+    p for p in PROVIDER_ORDER
+    if p not in {"BLOOMBERG", "INVESTING", "EQUIBLES", *DISABLED_PROVIDERS}
 )
 
 #: Every monitored reconciliation leg. Bloomberg remains excluded because its
 #: TLS gate needs a browser probe this monitor does not yet provide. Equibles
 #: has its own local configuration result appended to the summary separately.
 MONITORED_PROVIDERS: tuple[str, ...] = tuple(
-    p for p in PROVIDER_ORDER if p not in {"BLOOMBERG", "EQUIBLES"}
+    p for p in PROVIDER_ORDER
+    if p not in {"BLOOMBERG", "EQUIBLES", *DISABLED_PROVIDERS}
 )
 
 #: Backward-compatible plain-HTTP set, excluding the Investing TLS-aware route.
@@ -253,18 +262,17 @@ def _probes() -> list[Probe]:
 
     Each probe maps to a concrete place in the provider code:
     ``finviz.core.services.finviz_client`` / ``quote_service`` /
-    ``market_service``, ``providers.tradingview.native`` (scanner + chart
-    websocket), ``yh_access`` (Yahoo chart API), ``sa_access`` (StockAnalysis
-    quote API) and ``bb_access`` (Bloomberg, which has no probe because it gates
+    ``market_service``, ``yh_access`` (Yahoo chart API), ``sa_access``
+    (StockAnalysis quote API) and ``bb_access`` (Bloomberg, which has no
+    probe because it gates
     on the TLS fingerprint: an httpx probe there would report a false outage).
     Investing has a local fingerprint-aware probe instead of an httpx row. It
     shares the provider's page cache and does not repeat a real page or search
     fetch made by another probe.
 
-    A probe must exercise the endpoint the provider code actually uses, on the
-    provider that uses it. Yahoo used to be probed under TRADINGVIEW because the
-    TradingView leg proxied it; that hid a whole provider outage, so it is now
-    its own row.
+    A probe exercises the endpoint the provider code actually uses, on the
+    provider that uses it. Yahoo and StockAnalysis always retain independent
+    health identities rather than inheriting a compatibility leg's status.
     """
     return [
         # ── Finviz ──────────────────────────────────────────────────────────
@@ -308,35 +316,6 @@ def _probes() -> list[Probe]:
             headers={"User-Agent": BROWSER_UA, "Accept": "application/json, text/plain, */*"},
             required_keys=("html",),
             watched_keys=("html",),
-        ),
-        # ── TradingView (native) ────────────────────────────────────────────
-        Probe(
-            id="tradingview.scanner_api",
-            provider=TRADINGVIEW,
-            description="scanner.tradingview.com global scan (quotes/fundamentals)",
-            url="https://scanner.tradingview.com/global/scan",
-            method="POST",
-            headers={"Content-Type": "application/json", "User-Agent": BROWSER_UA},
-            json_body={
-                "symbols": {"tickers": ["OANDA:XAUUSD", "NASDAQ:AAPL"]},
-                "columns": ["name", "close", "change", "update_time"],
-            },
-            required_keys=("totalCount", "data.0.d"),
-            # The scanner is read through a fixed column list, so the row
-            # columns are where a rename would break every quote.
-            watched_keys=("totalCount", "d", "s"),
-        ),
-        Probe(
-            id="tradingview.symbol_search",
-            provider=TRADINGVIEW,
-            description="symbol-search.tradingview.com v3 (dynamic symbol resolution)",
-            url=(
-                "https://symbol-search.tradingview.com/symbol_search/v3/"
-                "?text=XAUUSD&hl=1&exchange=&lang=en&search_type=&domain=production&sort_by_country=US"
-            ),
-            headers={"User-Agent": BROWSER_UA, "Origin": "https://www.tradingview.com"},
-            required_keys=("symbols",),
-            watched_keys=("symbol", "exchange"),
         ),
         # ── Yahoo Finance ───────────────────────────────────────────────────
         Probe(

@@ -4,7 +4,7 @@ Symptom → cause → fix.
 
 ---
 
-## `data_provider` is `TRADINGVIEW`, `FINVIZ`, `YAHOO`, `SA` or `BLOOMBERG`, not `ALL`
+## `data_provider` is `FINVIZ`, `YAHOO`, `SA`, `INVESTING` or `BLOOMBERG`, not `ALL`
 
 **Cause:** at least one provider failed or timed out for this call, so coverage is incomplete.
 
@@ -88,11 +88,9 @@ rm ~/.tapebasis/health_state.json     # only after fixing the parser
    with no shared definition (FX day change).
 
 **Check `sources` before assuming a bug.** Each label names the primary quote upstream that leg
-actually called: TradingView's scanner, finviz.com, query1.finance.yahoo.com, stockanalysis.com and
-bloomberg.com. The auxiliary forecast URL, when fetched, is instead recorded at
-`analyst_targets.TRADINGVIEW.forecast_source`; the block's `source` names its scanner data. A closed
-market should agree to the cent; an intraday read
-legitimately will not.
+actually called: finviz.com, query1.finance.yahoo.com, stockanalysis.com, investing.com or
+bloomberg.com. A closed market should agree to the cent; an intraday read legitimately will not.
+Finviz and Investing analyst observations remain separately labelled populations.
 
 If a mismatch is systematic on one field, the tolerance may be wrong. See
 [Development § Choosing a tolerance](Development#choosing-a-tolerance).
@@ -106,7 +104,7 @@ the print belongs to. Finviz mid-session and Yahoo at the prior close answer two
 so the pair is excluded from the agreement decision with the reason recorded in
 `pairs[].not_comparable`.
 
-The price is compared when the prints are close enough to be the same observation; past that window
+The price is compared when the prints are close enough to describe the same observation; past that window
 it is reported as `not_comparable` too, with the gap in minutes. A price points at an instant, so two
 prints 20 minutes apart are two observations and their difference is the market moving. If you need a
 like-for-like day change, compare providers whose `freshness` timestamps share a session date and are
@@ -117,18 +115,15 @@ On FX this is permanent, not a timing accident: spot FX has no single official p
 
 ---
 
-## `stock_quote` reports an `analyst_forecasts` capability error
+## Analyst targets or ratings are missing or do not match
 
-The primary quote can remain available while TradingView's auxiliary forecast page is unavailable.
-Check `errors` for its typed code and `detail.capability`; this does not change `data_provider` or the
-primary `providers_answered`. Scanner and Finviz analyst values remain visible, including the TradingView
-target range and rating distribution. `price_target_estimate_count` stays null rather than using a rating
-count or another provider's firms.
+**Check `stocks` and `fields`.** Finviz and Investing keep their own analyst targets, rating summaries
+and population counts. They are not merged into a consensus or a common recommendation denominator.
+A missing observation stays null rather than borrowing another provider's count. No retired analyst
+request or replacement target is generated.
 
-A readable but missing or unrecognized forecast block is `NO_DATA`, not a zero count. Finviz's
-`rating_firm_count` measures distinct firms in its visible ratings rows, not mean-target contributors.
-TradingView's one-year target-estimate and three-month rating analyst counts are different populations.
-They cannot repair each other's missing values or create an analyst-count consensus.
+`stock_quote` can still have ordinary active-provider quote coverage when an optional analyst block is
+absent. Read its typed provider error, if one is present, separately from quote coverage.
 
 ---
 
@@ -211,13 +206,13 @@ reading if you need the others.
 **Expected** when `MARKETAUX_API_TOKEN` is unset or rejected. The headlines are Finviz's; only the
 scoring is local, so the label is `FINVIZ`.
 
-If you expected the licensed path:
+If you wanted direct Marketaux entity sentiment:
 
 1. Check `data.licensed_path_unavailable`: it carries the reason.
 2. Most common: no token, expired token, or the daily budget is spent.
 3. `MARKETAUX_DAILY_BUDGET` defaults to 90 under a 100/day plan.
 
-To use the licensed path, set `MARKETAUX_API_TOKEN`. To accept local scoring, do nothing.
+To use direct Marketaux entity sentiment, set `MARKETAUX_API_TOKEN`. To accept local Finviz-headline scoring, do nothing.
 
 ---
 
@@ -250,7 +245,7 @@ explicit valence is the fix. Use a **float**: VADER adds valences arithmetically
 
 ## `combined_analysis` has no Marketaux headlines in `news`
 
-**Expected** without `MARKETAUX_API_TOKEN`: only the licensed TradingView leg is unavailable. The
+**Expected** without `MARKETAUX_API_TOKEN`: direct Marketaux news is unavailable. The
 shared `data.news` block still merges Finviz and Yahoo, and the sentiment leg still works through
 local scoring. An empty merged list means none of the attempted feeds supplied a valid headline;
 `data.news.shortfall_reason` says why; `errors` lists any attempted feeds that failed, while valid
@@ -278,8 +273,9 @@ whole response.
    in its post-`429` pause right now, and a rising `block_streak` means it has been blocked repeatedly.
 2. Let it decay (5 s doubling to 120 s, with jitter). A fan-out over many tickers can trip it.
 3. If it recurs, raise `TAPEBASIS_YAHOO_MIN_INTERVAL` first: Yahoo is the most sensitive provider.
-4. TradingView's websocket reports a block as `invalid symbol` / `resolve error`. Those are treated as
-   rate limiting, so a burst does not permanently poison the symbol-resolution cache.
+4. If a legacy compatibility call returned `NONE` with `errors: []`, that is an intentional local
+   disabled result. Read its `tradingview` status and `provider_calls.not_attempted`; do not retry it
+   as an upstream outage.
 
 ---
 
@@ -383,21 +379,21 @@ derived (`explicit`, `alias`, `search`, `none`).
 | Case | Handling |
 | --- | --- |
 | `BRK.B` ↔ `BRK-B` | Normalised automatically |
-| `^GSPC` ↔ `SPX` ↔ `SP:SPX` | Aliased to `SPX` |
+| `^GSPC` ↔ `SPX` ↔ `SPX:IND` | Aliased to `SPX` |
 | `RUT` vs `IWM` | Index vs its ETF: **different instruments**, never aliased |
-| `XAUUSD` (spot gold) | TradingView `OANDA:XAUUSD` and Bloomberg `XAUUSD:CUR`. Yahoo has no spot pair (`XAUUSD=X` is a 404), and Finviz and StockAnalysis do not carry it |
-| `WTI` / `BRENT` / `GOLD` / `SILVER` | Registry aliases: `WTI` -> `FX:USOIL` on TradingView (never `NYSE:WTI`, an equity), `GOLD` -> `XAUUSD`, `SILVER` -> `XAGUSD` (`TVC:SILVER` on TradingView) |
-| `CL1!` / `GC=F` (front futures) | Same instrument, both spellings: TradingView `NYMEX:CL1!`, Yahoo `CL=F`, Bloomberg `CL1:COM`. Spot (`USOIL`) and futures (`CL1!`) are separate rows and never compared with each other |
-| `WTI=F` / `WTIF` | Yahoo-style futures spelling meaning the front-month future: aliased to `CL1!` (TradingView `NYMEX:CL1!`, Yahoo `CL=F`, Bloomberg `CL1:COM`). Left to search, TradingView resolves it to `XETR:WTIF`, the WisdomTree Japan ETF, a different instrument at a tenth of the price |
-| `NDX` / `^NDX` | Registry row: TradingView `NASDAQ:NDX`, Yahoo `^NDX`, Bloomberg `NDX:IND`. Finviz and StockAnalysis have no index quote for it (stated boundaries). Not part of the fixed `market_indices` snapshot list; ask for it with a single-instrument tool |
-| `BTCUSD` | TradingView `BITSTAMP:BTCUSD`, Yahoo `BTC-USD`, Bloomberg `XBTUSD:CUR`; Finviz and StockAnalysis have no crypto |
-| `EURUSD` | TradingView `FX:EURUSD`, Yahoo `EURUSD=X`, Bloomberg `EURUSD:CUR`; Finviz and StockAnalysis have no FX |
+| `XAUUSD` (spot gold) | Bloomberg `XAUUSD:CUR`. Yahoo has no spot pair, and Finviz, StockAnalysis and Investing do not carry this instrument |
+| `WTI` / `BRENT` | Registry aliases for the `USOIL` and `UKOIL` spot rows. Yahoo and Bloomberg have front-month futures instead, but those are different instruments and are not substituted for spot |
+| `GOLD` / `SILVER` | Registry aliases for `XAUUSD` and `XAGUSD`. Bloomberg supplies the spot readings; Yahoo's `GC=F` and `SI=F` futures remain separate instruments |
+| `CL1!` / `GC=F` (front futures) | Yahoo futures convention and Bloomberg contract ids; spot and futures instruments are separate rows and never compared with each other |
+| `NDX` / `^NDX` | Yahoo `^NDX`, Bloomberg `NDX:IND`. Finviz and StockAnalysis have no index quote for it, and Investing accepts only native equity and ETF pages. Not part of the fixed `market_indices` snapshot list; use a single-instrument tool |
+| `BTCUSD` | Yahoo `BTC-USD`, Bloomberg `XBTUSD:CUR`; Finviz, StockAnalysis and Investing do not supply a crypto quote |
+| `EURUSD` | Yahoo `EURUSD=X`, Bloomberg `EURUSD:CUR`; Finviz, StockAnalysis and Investing do not supply an FX quote |
 | `SPX` / `DJI` | Finviz has no per-ticker index page (`/stock?t=SPX` is a 404, and `COMP` there is Compass Inc), and StockAnalysis's quote API has no index route. Use `market_indices` |
-| Non-US (`.IS`, `.CA`) | TradingView only, unless Yahoo or Finviz happens to list it; StockAnalysis's quote API is US-only |
+| Non-US listings | Check the exact Yahoo and Bloomberg resolution independently. StockAnalysis is US-only, and Investing accepts only supported native equity or ETF identities; no legacy provider fills a gap |
 | `BRK-B` | StockAnalysis spells it `brk.b`; the dash is converted mechanically |
 
 A resolution of `none` is not an outage: it means the provider genuinely has no such instrument, and
-its `note` says so. That is why a `NONE` resolution never appears in `errors`.
+its `note` says so. That is why a `none` resolution never appears in `errors`.
 
 If Finviz silently resolves a delisted/renamed ticker, the response carries `ticker_warning` with
 both the requested and resolved symbol. Never assume they are the same.

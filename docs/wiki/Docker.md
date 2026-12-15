@@ -94,8 +94,8 @@ docker run -d --name tapebasis -p 127.0.0.1:6013:8000 \
 | runtime | Copies installed site-packages and the console entrypoint, upgrades pip/certifi again, installs `tini`, drops to `mcpuser` |
 
 The build copies only `pyproject.toml`, README, license files and `src`. Setuptools installs the
-package and its coinlist text resources into `site-packages`, and runtime copies that installed
-package rather than the checkout. `.dockerignore` excludes environment files except `.env.example`,
+package into `site-packages`, and runtime copies that installed package rather than the checkout.
+No retired provider data folder or coinlist resource is included. `.dockerignore` excludes environment files except `.env.example`,
 credential-shaped filenames, source-control state, tests, docs, local environments, caches and
 runtime state. It reduces exposure from both the Docker context and the image. Deployment operators
 must still avoid placing secret material under a permitted source filename: filename-based filtering
@@ -220,7 +220,7 @@ shape. Check `docker compose logs` and then [Troubleshooting](Troubleshooting).
   network-level egress control if you need it.
 - The image has no authentication. Compose binds to loopback by default. Do not choose a remote bind
   address without a reverse proxy that adds authentication and TLS.
-- Image size is dominated by pandas and the provider layer; it is not a slim image. `curl_cffi`, which
+- The image includes its provider and HTTP runtime dependencies; it is not a minimal image. `curl_cffi`, which
   the Bloomberg provider needs for its TLS impersonation, adds about 14 MB of bundled libcurl.
 - Bloomberg needs no extra configuration in the image: `curl_cffi` is a normal dependency, and the
   provider paces itself at one request every 10 s. An egress rule that blocks `bloomberg.com` makes

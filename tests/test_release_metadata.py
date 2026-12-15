@@ -197,7 +197,35 @@ def test_toml_parser_covers_the_whole_project_and_pre_311_fallback(checkout, mon
     project = checker._project((root / "pyproject.toml").read_text(encoding="utf-8"))
     assert project["name"] == "tapebasis"
     assert isinstance(project["dependencies"], list)
-    assert "tradingview-screener==3.0.0" in project["dependencies"]
+    assert not any(
+        "tradingview" in dependency.lower() for dependency in project["dependencies"]
+    )
+    assert "tradingview" not in " ".join(project["keywords"]).lower()
+
+
+def test_retired_data_processing_dependencies_are_not_runtime_requirements():
+    """Retained workers use their existing HTTP and standard-library clients."""
+    import tomllib
+
+    project = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]
+    dependencies = {
+        dependency.split(";", 1)[0].split(">", 1)[0].split("<", 1)[0].split("=", 1)[0]
+        .strip().lower().replace("_", "-")
+        for dependency in project["dependencies"]
+    }
+    assert {"pandas", "requests", "feedparser", "python-dateutil"}.isdisjoint(dependencies)
+    assert {"httpx", "curl-cffi", "mcp[cli]", "vadersentiment"} <= dependencies
+
+
+def test_distribution_metadata_removes_tradingview_and_keeps_independent_providers():
+    """Retirement removes TradingView without removing surviving provider metadata."""
+    text = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
+    assert "tradingview-screener" not in text.lower()
+    assert '"tradingview"' not in text.lower()
+    assert "tradingview /" not in text.lower()
+    for provider in ("Finviz", "Yahoo Finance", "StockAnalysis", "Investing.com", "Bloomberg"):
+        assert provider in text
+    assert "Equibles" in text
 
 
 def test_missing_files_are_reported_not_raised(checkout):

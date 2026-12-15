@@ -35,13 +35,18 @@ def split_session(monkeypatch):
     """Providers disagree on session date for SPX, which is the hazard."""
     from tapebasis import fv_access, tv_access, yh_access
 
-    async def tv_snapshot():
-        # TradingView has rolled into today: level 6900.0 against a previous
-        # close of 6850.0, so its own implied change is +0.73 %.
+    async def retired(*_args, **_kwargs):
+        raise AssertionError("index snapshots must not call retired TradingView access")
+
+    monkeypatch.setattr(tv_access, "index_snapshot", retired)
+
+    async def yh_snapshot():
+        # Yahoo has rolled into today: level 6900.0 against a previous close of
+        # 6850.0. It supplies the day change percent but not the previous close.
         return {
             "indices": [
                 {
-                    "symbol": "SP:SPX",
+                    "symbol": "^GSPC",
                     "price": 6900.0,
                     "change_pct": 0.73,
                     "name": "S&P 500",
@@ -67,10 +72,6 @@ def split_session(monkeypatch):
             ]
         }
 
-    async def yh_snapshot():
-        return {"indices": []}
-
-    monkeypatch.setattr(tv_access, "index_snapshot", tv_snapshot)
     monkeypatch.setattr(fv_access, "indices", fv_indices)
     monkeypatch.setattr(yh_access, "index_snapshot", yh_snapshot)
 
@@ -81,11 +82,13 @@ async def test_index_row_never_mixes_two_sessions(split_session):
     result = await tools_market.market_indices()
     row = result["data"]["indices"]["SPX"]
 
-    # TradingView printed more recently, so its level is the one shown.
+    # Yahoo printed more recently, so its level is the one shown.
     assert row["level"] == pytest.approx(6900.0)
-    assert row["level_source"] == "TRADINGVIEW"
+    assert row["level_source"] == "YAHOO"
+    assert row["providers_answered"] == ["FINVIZ", "YAHOO"]
+    assert row["data_provider"] == "ALL"
 
-    # Its own day change is served, and it belongs to TradingView's session.
+    # Its own day change is served, and it belongs to Yahoo's session.
     assert row["change_percent"] == pytest.approx(0.73)
     # Finviz's previous close belongs to the *other* session, so it is not
     # borrowed. Pairing it with today's level is exactly the contradiction that
@@ -95,7 +98,10 @@ async def test_index_row_never_mixes_two_sessions(split_session):
     # Nothing on the row came from the other session.
     for name in ("previous_close", "change", "change_percent"):
         source = (row["fields"].get(name) or {}).get("source")
-        assert source in (None, "TRADINGVIEW")
+        assert source in (None, "YAHOO")
+    assert result["data_provider"] == "ALL"
+    assert result["providers_answered"] == ["FINVIZ", "YAHOO"]
+    assert "TRADINGVIEW" not in result["sources"]
 
 
 @pytest.mark.asyncio
@@ -103,8 +109,8 @@ async def test_index_row_is_internally_consistent(monkeypatch):
     """When one provider supplies the whole block, the arithmetic must close."""
     from tapebasis import fv_access, tv_access, yh_access
 
-    async def tv_snapshot():
-        return {"indices": []}
+    async def retired(*_args, **_kwargs):
+        raise AssertionError("index quotes must not call retired TradingView access")
 
     async def fv_indices():
         return {
@@ -124,7 +130,7 @@ async def test_index_row_is_internally_consistent(monkeypatch):
     async def yh_snapshot():
         return {"indices": []}
 
-    monkeypatch.setattr(tv_access, "index_snapshot", tv_snapshot)
+    monkeypatch.setattr(tv_access, "index_snapshot", retired)
     monkeypatch.setattr(fv_access, "indices", fv_indices)
     monkeypatch.setattr(yh_access, "index_snapshot", yh_snapshot)
 

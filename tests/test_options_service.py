@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import pytest
 
-from tapebasis.providers.tradingview.core.services.options_service import _normalize_contract
+from tapebasis.services.options_service import _normalize_contract
 
 
 @pytest.mark.parametrize("value", [None, 0])
@@ -23,7 +23,7 @@ def test_normalize_contract_leaves_absent_activity_unreported(field):
 
 def test_unusual_activity_leaves_missing_activity_out_of_totals(monkeypatch):
     monkeypatch.setattr(
-        "tapebasis.providers.tradingview.core.services.options_service._fmt_expiry",
+        "tapebasis.services.options_service._fmt_expiry",
         lambda timestamp: "2026-11-20",
     )
 
@@ -42,10 +42,10 @@ def test_unusual_activity_leaves_missing_activity_out_of_totals(monkeypatch):
         }
 
     monkeypatch.setattr(
-        "tapebasis.providers.tradingview.core.services.options_service._fetch",
+        "tapebasis.services.options_service._fetch",
         fake_fetch,
     )
-    from tapebasis.providers.tradingview.core.services.options_service import (
+    from tapebasis.services.options_service import (
         get_unusual_options_activity,
     )
 

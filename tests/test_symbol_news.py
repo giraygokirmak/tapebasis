@@ -8,7 +8,7 @@ import pytest
 from tapebasis import tools_finviz, tools_market, tools_tradingview
 from tapebasis.freshness import parse_news_timestamp
 from tapebasis.news import NEWS_LIMIT, merge_news
-from tapebasis.providers_state import ProviderError
+from tapebasis.providers_state import NoDataError, ProviderError
 from tapebasis.symbols import Resolution
 
 
@@ -30,7 +30,7 @@ def resolved(query: str, provider: str) -> Resolution:
     return Resolution(
         query=query,
         provider=provider,
-        symbol="NASDAQ:AAPL" if provider == "TRADINGVIEW" else "AAPL",
+        symbol="AAPL",
         method="explicit",
         confidence=1.0,
     )
@@ -71,13 +71,13 @@ def test_same_url_and_title_produce_provider_consensus():
             story("Apple opens Austin research campus", 1794912000, "https://news.test/apple"),
             story("Apple raises quarterly revenue guidance", 1794835600, "https://a.test/2"),
         ],
-        "TRADINGVIEW": [
+        "MARKETAUX": [
             story("AAPL starts new Austin research campus", 1794912060,
                   "HTTPS://WWW.NEWS.TEST/apple/?utm_source=feed"),
             story("Apple raises quarterly revenue guidance", 1794835600, "https://b.test/3"),
         ],
     })
-    assert result["items"][0]["providers"] == ["TRADINGVIEW", "FINVIZ"]
+    assert result["items"][0]["providers"] == ["FINVIZ", "MARKETAUX"]
     assert result["items"][0]["matching"] == ["same_url"]
     assert result["items"][1]["matching"] == ["same_title"]
     assert all(item["consensus"] for item in result["items"])
@@ -118,21 +118,21 @@ def test_same_provider_duplicates_never_gain_consensus():
 
 def test_newest_ten_win_even_when_a_provider_was_added_last():
     """Order by publication time, not by provider priority or input order."""
-    feeds = {provider: [] for provider in ("TRADINGVIEW", "FINVIZ", "YAHOO")}
+    feeds = {provider: [] for provider in ("MARKETAUX", "FINVIZ", "YAHOO")}
     for index in range(12):
         provider = "YAHOO" if index == 0 else "FINVIZ"
         feeds[provider].append(story(
             f"Story number {index}", f"2026-11-{index + 1:02d}T12:00:00Z",
             f"https://news.test/{index}",
         ))
-    feeds["TRADINGVIEW"].append(story("Undated story", "unreadable", "https://unrelated.test/1"))
+    feeds["MARKETAUX"].append(story("Undated story", "unreadable", "https://unrelated.test/1"))
     result = merge_news(feeds)
     assert result["count"] == NEWS_LIMIT == 10
     assert result["items"][0]["title"] == "Story number 11"
     assert "Story number 0" not in {item["title"] for item in result["items"]}
     assert result["items"][-1]["title"] == "Story number 2"
     assert "Undated story" in {item["title"] for item in merge_news(feeds, limit=50)["items"]}
-    undated = merge_news({"YAHOO": feeds["TRADINGVIEW"]})["items"][0]
+    undated = merge_news({"YAHOO": feeds["MARKETAUX"]})["items"][0]
     assert undated["published_at"] is None
 
 
@@ -141,14 +141,48 @@ def test_fewer_than_ten_real_stories_has_count_and_no_padding():
     result = merge_news(
         {"FINVIZ": [story("One real story", 1794912000, "https://a.test/1"), {"title": ""}],
          "YAHOO": [story("Another real story", 1794910000, "https://b.test/2")]},
-        errors=[{"provider": "TRADINGVIEW", "code": "NO_DATA", "message": "token missing"}],
+        errors=[{"provider": "MARKETAUX", "code": "NO_DATA", "message": "token missing"}],
     )
     assert result["count"] == 2
     assert len(result["items"]) == 2
     assert result["has_full_limit"] is False
     assert "2 unique valid stories" in result["shortfall_reason"]
-    assert "TRADINGVIEW (NO_DATA)" in result["shortfall_reason"]
+    assert "MARKETAUX (NO_DATA)" in result["shortfall_reason"]
     assert "no filler" in result["shortfall_reason"]
+
+
+def test_direct_marketaux_news_validates_its_service_payload():
+    """Translate direct service failures to MARKETAUX without TradingView."""
+    from tapebasis import news
+
+    class UnconfiguredService:
+        """Return one direct service failure without network access."""
+
+        def fetch_news_summary(self, symbol, limit=10):
+            return {"items": [], "error": "MARKETAUX_API_TOKEN not configured"}
+
+    class HeadlineService:
+        """Return one valid direct headline payload."""
+
+        def fetch_news_summary(self, symbol, limit=10):
+            return {"items": [story("Direct Marketaux report", 1795000000, "https://m.test/1")]}
+
+    with pytest.raises(ProviderError) as missing_token:
+        news._direct_marketaux_news(UnconfiguredService(), "AAPL", 10)
+    assert missing_token.value.provider == "MARKETAUX"
+    assert missing_token.value.code == "NOT_CONFIGURED"
+
+    class EmptyService:
+        """Return no direct headlines without a service error."""
+
+        def fetch_news_summary(self, symbol, limit=10):
+            return {"items": []}
+
+    with pytest.raises(NoDataError) as empty_feed:
+        news._direct_marketaux_news(EmptyService(), "AAPL", 10)
+    assert empty_feed.value.provider == "MARKETAUX"
+
+    assert news._direct_marketaux_news(HeadlineService(), "AAPL", 10)["items"]
 
 
 @pytest.mark.asyncio
@@ -156,11 +190,14 @@ async def test_stock_news_merges_all_real_provider_shapes(
     monkeypatch, resolved_news_calls
 ):
     """Keep Finviz reactions and retain newer Yahoo stories beside Finviz."""
-    from tapebasis import fv_access, tv_access, yh_access
-    from tapebasis.providers_state import NoDataError
+    from tapebasis import fv_access, news, tv_access, yh_access
 
-    async def tv_news(symbol, limit=10):
-        raise NoDataError("TRADINGVIEW", "MARKETAUX_API_TOKEN not configured")
+    def unavailable_marketaux(service, symbol, limit=10):
+        raise ProviderError("MARKETAUX", "MARKETAUX_API_TOKEN not configured",
+                            code="NOT_CONFIGURED")
+
+    async def retired_tv_call(*args, **kwargs):
+        raise AssertionError("the retired TradingView news path must not be called")
 
     async def fv_news(symbol, limit=10, include_reactions=True):
         return {"ticker": symbol, "news": [
@@ -175,7 +212,8 @@ async def test_stock_news_merges_all_real_provider_shapes(
             story("Yahoo-only latest breaking Apple story", 1795000000, "https://yahoo.test/new"),
         ]}
 
-    monkeypatch.setattr(tv_access, "news", tv_news)
+    monkeypatch.setattr(news, "_direct_marketaux_news", unavailable_marketaux)
+    monkeypatch.setattr(tv_access, "news", retired_tv_call)
     monkeypatch.setattr(fv_access, "news", fv_news)
     monkeypatch.setattr(yh_access, "news", yh_news)
     result = await tools_market.stock_news("AAPL")
@@ -183,7 +221,7 @@ async def test_stock_news_merges_all_real_provider_shapes(
     assert result["providers_answered"] == ["FINVIZ", "YAHOO"]
     assert result["data"]["data_provider"] == "PARTIAL"
     assert result["data"]["providers_answered"] == ["FINVIZ", "YAHOO"]
-    assert result["errors"][0]["provider"] == "TRADINGVIEW"
+    assert result["errors"][0]["provider"] == "MARKETAUX"
     assert "MARKETAUX_API_TOKEN" in result["errors"][0]["message"]
     assert result["data"]["count"] == 2
     assert result["data"]["items"][0]["title"] == "Yahoo-only latest breaking Apple story"
@@ -193,7 +231,44 @@ async def test_stock_news_merges_all_real_provider_shapes(
     assert merged["consensus"] is True
     assert result["data"]["by_provider"]["YAHOO"][1]["title"] == result["data"]["items"][0]["title"]
     assert result["data"]["provider_calls"]["coverage"] == "PARTIAL"
-    assert {error["provider"] for error in result["errors"]} == {"TRADINGVIEW"}
+    assert {error["provider"] for error in result["errors"]} == {"MARKETAUX"}
+    assert result["data"]["provider_calls"]["asked"] == ["FINVIZ", "YAHOO", "MARKETAUX"]
+    assert "TRADINGVIEW" not in result["sources"]
+
+
+@pytest.mark.asyncio
+async def test_stock_news_direct_marketaux_success_has_independent_provenance(
+    monkeypatch, resolved_news_calls
+):
+    """A direct Marketaux-only answer is neither TradingView nor corroboration."""
+    from tapebasis import fv_access, marketaux_service, tv_access, yh_access
+
+    def direct_news(symbol, limit=10):
+        return {"symbol": symbol, "items": [
+            story("Marketaux-only licensed report", 1795000000, "https://marketaux.test/1")
+        ], "count": 1}
+
+    async def empty_feed(symbol, limit=10, **kwargs):
+        return {"news": [], "items": [], "count": 0}
+
+    async def retired_tv_call(*args, **kwargs):
+        raise AssertionError("TradingView news must not be consulted")
+
+    monkeypatch.setattr(marketaux_service, "fetch_news_summary", direct_news)
+    monkeypatch.setattr(tv_access, "news", retired_tv_call)
+    monkeypatch.setattr(fv_access, "news", empty_feed)
+    monkeypatch.setattr(yh_access, "news", empty_feed)
+    result = await tools_market.stock_news("AAPL")
+    assert result["data_provider"] == "MARKETAUX"
+    assert result["providers_answered"] == ["MARKETAUX"]
+    assert result["verification"] == "SINGLE_SOURCE"
+    assert result["data"]["items"][0]["providers"] == ["MARKETAUX"]
+    assert result["data"]["items"][0]["consensus"] is False
+    assert result["data"]["provider_calls"]["asked"] == ["FINVIZ", "YAHOO", "MARKETAUX"]
+    assert result["data"]["provider_calls"]["answered"] == ["FINVIZ", "YAHOO", "MARKETAUX"]
+    assert result["sources"]["MARKETAUX"] == "api.marketaux.com/v1/news/all"
+    assert "TRADINGVIEW" not in result["sources"]
+    assert result["errors"] == []
 
 
 @pytest.mark.asyncio
@@ -201,10 +276,13 @@ async def test_stock_news_uses_valid_story_coverage_not_empty_http_success(
     monkeypatch, resolved_news_calls
 ):
     """A payload without headlines is not a data answer, even on HTTP success."""
-    from tapebasis import fv_access, tv_access, yh_access
+    from tapebasis import fv_access, marketaux_service, news, tv_access, yh_access
 
-    async def tv_news(symbol, limit=10):
-        raise NoDataError("TRADINGVIEW", "MARKETAUX_API_TOKEN not configured")
+    def unavailable_marketaux(symbol, limit=10):
+        return {"items": [], "error": "MARKETAUX_API_TOKEN not configured"}
+
+    async def retired_tv_call(*args, **kwargs):
+        raise AssertionError("the retired TradingView news path must not be called")
 
     async def empty_finviz(symbol, limit=10, include_reactions=True):
         return {"news": [], "count": 0}
@@ -212,7 +290,8 @@ async def test_stock_news_uses_valid_story_coverage_not_empty_http_success(
     async def yahoo_news(symbol, limit=10):
         return {"items": [story("A real Yahoo report", 1795000000, "https://y.test/1")]}
 
-    monkeypatch.setattr(tv_access, "news", tv_news)
+    monkeypatch.setattr(marketaux_service, "fetch_news_summary", unavailable_marketaux)
+    monkeypatch.setattr(tv_access, "news", retired_tv_call)
     monkeypatch.setattr(fv_access, "news", empty_finviz)
     monkeypatch.setattr(yh_access, "news", yahoo_news)
     result = await tools_market.stock_news("AAPL")
@@ -220,8 +299,13 @@ async def test_stock_news_uses_valid_story_coverage_not_empty_http_success(
     assert result["providers_answered"] == ["YAHOO"]
     assert result["data"]["data_provider"] == "YAHOO"
     assert result["data"]["count"] == 1
+    assert result["provider_calls"]["answered"] == ["YAHOO"]
+    assert result["provider_calls"]["coverage"] == "YAHOO"
+    assert result["provider_calls"]["did_not_answer"] == ["MARKETAUX"]
     assert result["data"]["provider_calls"]["answered"] == ["FINVIZ", "YAHOO"]
-    assert result["data"]["provider_calls"]["coverage"] == "PARTIAL"
+    assert result["data"]["provider_calls"]["did_not_answer"] == ["MARKETAUX"]
+    assert {error["provider"] for error in result["errors"]} == {"MARKETAUX"}
+    assert result["data"]["errors"] == result["errors"]
 
 
 @pytest.mark.asyncio
@@ -229,16 +313,19 @@ async def test_stock_news_no_valid_stories_is_not_labelled_complete_coverage(
     monkeypatch, resolved_news_calls
 ):
     """Successful empty payloads remain auditable but cannot manufacture ALL."""
-    from tapebasis import fv_access, tv_access, yh_access
-    from tapebasis.providers_state import NoDataError
+    from tapebasis import fv_access, news, tv_access, yh_access
 
-    async def tv_news(symbol, limit=10):
-        raise NoDataError("TRADINGVIEW", "MARKETAUX_API_TOKEN not configured")
+    def unavailable_marketaux(symbol, limit=10):
+        return {"items": [], "error": "MARKETAUX_API_TOKEN not configured"}
 
     async def empty_feed(symbol, limit=10, **kwargs):
         return {"news": [], "items": [], "count": 0}
 
-    monkeypatch.setattr(tv_access, "news", tv_news)
+    async def retired_tv_call(*args, **kwargs):
+        raise AssertionError("the retired TradingView news path must not be called")
+
+    monkeypatch.setattr(news, "_direct_marketaux_news", unavailable_marketaux)
+    monkeypatch.setattr(tv_access, "news", retired_tv_call)
     monkeypatch.setattr(fv_access, "news", empty_feed)
     monkeypatch.setattr(yh_access, "news", empty_feed)
     result = await tools_market.stock_news("AAPL")
@@ -246,6 +333,8 @@ async def test_stock_news_no_valid_stories_is_not_labelled_complete_coverage(
     assert result["data"]["data_provider"] == "NONE"
     assert result["providers_answered"] == []
     assert result["data"]["count"] == 0
+    assert result["provider_calls"]["answered"] == []
+    assert result["provider_calls"]["did_not_answer"] == ["MARKETAUX"]
     assert result["data"]["provider_calls"]["answered"] == ["FINVIZ", "YAHOO"]
     assert "no filler stories" in result["data"]["shortfall_reason"]
 
@@ -295,26 +384,25 @@ async def test_market_sentiment_unavailable_still_carries_news(monkeypatch):
     result = await tools_tradingview.market_sentiment("AAPL")
     assert result["data_provider"] == "NONE"
     assert result["data"]["sentiment_label"] == "Unavailable"
-    assert result["fields"]["sentiment_score"]["source"] == "NONE"
+    assert result["fields"]["sentiment_score"] == {
+        "source": "NONE", "supplied": [], "compared": [], "agreement": None,
+    }
     assert result["fields"]["news"]["source"] is None
     assert result["fields"]["news"]["coverage"] == "YAHOO"
     assert result["data"]["news"]["providers_answered"] == ["YAHOO"]
-    assert "No sentiment backend could compute a score" in result["notice"]
+    assert "No sentiment score was available" in result["notice"]
+    assert "no neutral score was fabricated" in result["notice"]
     assert "News coverage is separate" in result["notice"]
     assert "No provider could supply any data" not in result["notice"]
 
 
 @pytest.mark.asyncio
 async def test_combined_analysis_aggregates_news_without_erasing_price_errors(monkeypatch):
-    """Preserve composite provenance, price errors and independently merged news."""
+    """Retain independent price, local sentiment and news errors without TV TA."""
     from tapebasis import fv_access, news, tv_access, yh_access
-    from tapebasis.providers_state import NoDataError
 
-    async def technical(symbol, exchange="NASDAQ", timeframe="1D"):
-        return {"price_data": {"current_price": 200.0}, "rsi": {"value": 40.0}}
-
-    async def scanner_quote(symbol):
-        return {"ticker": symbol}
+    async def retired_tv_call(*args, **kwargs):
+        raise AssertionError("retired TradingView scanner and TA must not be called")
 
     async def sentiment(symbol, limit=20):
         return {"provider": "local-vader", "sentiment_score": 0.3}
@@ -330,15 +418,20 @@ async def test_combined_analysis_aggregates_news_without_erasing_price_errors(mo
 
     async def fake_news(symbol, **kwargs):
         item = story("Apple latest merged event", 1795000000, "https://news.test/apple")
-        return {"block": {"items": [item | {"providers": ["FINVIZ", "YAHOO"]}],
-                          "count": 1, "limit": 10, "unique_stories": 1,
-                          "errors": [{"provider": "TRADINGVIEW", "code": "NO_DATA"}],
-                          "data_provider": "PARTIAL", "providers_answered": ["FINVIZ", "YAHOO"],
-                          "endpoints": {"YAHOO": "Yahoo news"},
-                          "shortfall_reason": "available feeds supplied 1 unique valid story"}}
+        block = {
+            "items": [item | {"providers": ["FINVIZ", "YAHOO"]}],
+            "count": 1, "limit": 10, "unique_stories": 1,
+            "errors": [{"provider": "MARKETAUX", "code": "NO_DATA",
+                        "message": "direct news failure"}],
+            "data_provider": "PARTIAL", "providers_answered": ["FINVIZ", "YAHOO"],
+            "endpoints": {"YAHOO": "Yahoo news", "MARKETAUX": "Direct Marketaux"},
+            "shortfall_reason": "available feeds supplied 1 unique valid story",
+        }
+        return {"block": block}
 
-    monkeypatch.setattr(tv_access, "technical_analysis", technical)
-    monkeypatch.setattr(tv_access, "quote", scanner_quote)
+    monkeypatch.setattr(tv_access, "technical_analysis", retired_tv_call)
+    monkeypatch.setattr(tv_access, "quote", retired_tv_call)
+    monkeypatch.setattr(tv_access, "analyst_forecasts", retired_tv_call)
     monkeypatch.setattr(tools_tradingview, "_sentiment_payload", sentiment)
     monkeypatch.setattr(fv_access, "snapshot", snapshot)
     monkeypatch.setattr(yh_access, "quote", quote)
@@ -347,7 +440,17 @@ async def test_combined_analysis_aggregates_news_without_erasing_price_errors(mo
     result = await tools_tradingview.combined_analysis("AAPL")
     assert result["data"]["news"]["items"][0]["providers"] == ["FINVIZ", "YAHOO"]
     assert result["news"]["data_provider"] == "PARTIAL"
-    assert {error["provider"] for error in result["errors"]} == {"YAHOO", "TRADINGVIEW"}
+    assert {error["provider"] for error in result["errors"]} == {"YAHOO", "MARKETAUX"}
+    assert result["data"]["analysis"] is None
+    assert result["analyst_targets"] == {}
+    assert "TRADINGVIEW" not in result["data"]["price_cross_check"]["values"]
+    assert result["data"]["price_cross_check"]["values"] == {"FINVIZ": 200.0}
+    assert result["data_provider"] == "FINVIZ"
+    assert result["providers_answered"] == ["FINVIZ"]
+    assert result["data"]["sentiment"]["provider"] == "local-vader"
+    assert result["sentiment_source"] == "Finviz headlines scored locally (VADER)"
+    assert "tradingview_technical_analysis" in result["unavailable_features"]
+    assert "TRADINGVIEW" not in result["sources"]
 
 
 @pytest.mark.asyncio

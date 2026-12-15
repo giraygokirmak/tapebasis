@@ -2,13 +2,15 @@
 
 Every tool returns the same envelope. Learn it once and every tool is readable.
 
-## The ten provider states
+## Provider coverage states
 
 | `data_provider` | `verification` | Meaning | What an agent should do |
 | --- | --- | --- | --- |
-| `ALL` | `MULTI_SOURCE` | Every provider that was asked answered | Quote the numbers; `fields` names which provider each value came from, `providers_answered` the legs that answered |
-| `PARTIAL` | `MULTI_SOURCE` | More than one answered, but at least one provider that was asked produced nothing | Quote the numbers, say a provider was asked and did not answer, and read `errors` for why. Coverage is not complete |
-| `TRADINGVIEW` | `SINGLE_SOURCE` | Only TradingView answered | Quote, but say it is single-source and not corroborated |
+| `ALL` | `MULTI_SOURCE` | Every active provider that was asked answered | Quote the numbers; `fields` names which provider each value came from, `providers_answered` the legs that answered |
+| `PARTIAL` | `MULTI_SOURCE` | More than one answered, but at least one active requested provider produced nothing | Quote the numbers, name the missing coverage and read `errors` for why. Disabled capabilities do not create this state |
+| Legacy diagnostics | No live coverage value; disabled compatibility calls use `NONE` | `errors: []`, `availability: DISABLED`, `attempted: false`, explicit `tradingview.provider: TRADINGVIEW`, `code: NOT_ATTEMPTED`, and `provider_calls.not_attempted` | Treat this as auditable local disabled state, not an attempted provider or network failure |
+| `MARKETAUX` | `SINGLE_SOURCE` | Direct Marketaux entity sentiment answered | State the direct origin. Merged news has separate coverage |
+| `COINGECKO` | `SINGLE_SOURCE` | Direct CoinGecko bitcoin market context answered | State that it is direct, single-source and not corroborated |
 | `FINVIZ` | `SINGLE_SOURCE` | Only Finviz answered | Same, from the Finviz side |
 | `YAHOO` | `SINGLE_SOURCE` | Only Yahoo Finance answered | Same, from the Yahoo side |
 | `SA` | `SINGLE_SOURCE` | Only StockAnalysis answered | Same; note it covers US equities and ETFs only |
@@ -75,8 +77,9 @@ Multiple providers answering means the price was cross-checked across those prov
 `data.price` is a number they produced together.
 
 **Composite news has its own coverage.** `stock_news` resolves symbols and asks Finviz, Yahoo and
-TradingView's licensed Marketaux feed. Without a token, `errors` attributes `NOT_CONFIGURED` to
-`MARKETAUX`, not to TradingView or a provider that supplied another feed. The other feeds still supply
+the direct Marketaux API. Without a token, `errors` attributes `NOT_CONFIGURED` to `MARKETAUX`, not
+to a provider that supplied another feed. This direct API is not a retired provider's licensed feed,
+and sponsor or widget output is never market data. The other feeds still supply
 their real headlines, and this leg's failure is not a health-monitor verdict. An unidentifiable symbol
 adds `INVALID_TICKER`, separate from an identified symbol with no current headlines. StockAnalysis and
 Bloomberg have no symbol-news adapter and
@@ -88,18 +91,11 @@ failure can therefore return `NONE` while real news remains available. If the Fi
 fails, `stock_why_moving` keeps `data: null` and exposes its independent news only at top level.
 
 **Provider-specific analyst details stay separate, with name-free summaries in `data`.**
-`stock_quote` compares `price_target_average` only between TradingView and Finviz at 0.1 % tolerance,
-accommodating Finviz's rounding. Its top-level `analyst_targets` block retains each provider's own
-figures; an Investing forecast block, when supplied, stays separate and does not join that target
-comparison. Provider-prefixed scalar counts and rating summaries in `data` mirror only that provider.
+Finviz and Investing each retain their own targets, ratings and population counts. These are
+independent observations, never a combined count, shared recommendation denominator or cross-provider
+consensus. No retired provider target, forecast or rating request supplies an analyst block.
+Provider-prefixed scalar counts and rating summaries in `data` mirror only their named provider.
 The summaries need no institution or analyst names.
-
-TradingView's one-year `price_target_estimate_count` is distinct from its past-three-month
-`rating_analyst_count`. Scanner-supplied `price_target_low` / `price_target_high` and a five-key
-`rating_distribution` remain provider observations. Its bucket mapping is `strong_buy` =
-`recommendation_buy`, `buy` = `recommendation_over`, `hold` = `recommendation_hold`, `sell` =
-`recommendation_under`, `strong_sell` = `recommendation_sell`. `source` names the scanner and
-`forecast_source` names the supplementary forecast page, when it answered.
 
 Finviz's `rating_firm_count` counts distinct non-empty firm names in its shorter visible ratings table,
 not contributors to its average target. A row needs no firm or analyst identity for its rating counts;
@@ -124,24 +120,22 @@ missing last labels are recorded in `unlabeled_row_count` and remain in the tota
 
 Counts and provider blocks do not form agreement, consensus or independent editorial verification.
 Investing's forecast target, Buy/Hold/Sell distribution and count-derived summary remain its own
-population. They are not added to TradingView or Finviz counts, and Investing's daily technical
-verdict is not Tapebasis `technical_analysis`.
-TradingView's auxiliary forecast-page failure adds an error with `detail.capability:
-analyst_forecasts` but does not change primary quote coverage or `data_provider`; a missing forecast
-count remains null while scanner fields stay available.
+population. They are not added to Finviz counts, and Investing's daily technical verdict is not
+Tapebasis `technical_analysis`.
 
 For payload-only readers, `stock_quote.data` also repeats the counts as provider-prefixed fields with
-their own single-source provenance. `tradingview_rating_summary` has the three-month rating-analyst
-total and all five scanner classes. `finviz_rating_summary` has the visible-rating-row total and Buy,
-Hold, Sell, No Rating and Unclassified counts; direct Finviz Buy/Hold/Sell counts are also supplied.
-Finviz `label_counts` preserves the exact last labels without collapsing their names into the broad
-class map, and `unlabeled_row_count` reconciles blank labels to the same total. No summary requires
-institution or analyst names, merges provider populations or claims a common
-recommendation denominator. `combined_analysis.data` mirrors the TradingView counts, summary and
-five-key distribution in the same way. A real zero bucket differs from a null missing observation,
-and a `NONE` quote has no analyst keys in its empty `data`. An all-null TradingView rating observation
-has no summary provenance. A supplied Finviz empty-row count is zero, while a wholly absent rating
-observation leaves its summary null. An observed empty Finviz list, however, retains zeroed counts.
+their own single-source provenance. Retired provider-prefixed analyst fields and
+`tradingview_rating_summary` remain null. No retired request, error or summary provenance is created.
+`finviz_rating_summary` has the visible-rating-row total and Buy, Hold, Sell, No Rating and
+Unclassified counts; direct Finviz Buy/Hold/Sell counts are also supplied. Finviz `label_counts`
+preserves the exact last labels without collapsing their names into the broad class map, and
+`unlabeled_row_count` reconciles blank labels to the same total. No summary requires institution or
+analyst names, merges provider populations or claims a common recommendation denominator.
+`combined_analysis.data.analysis` is null, its `analyst_targets` object is empty, and
+`unavailable_features` states both retired absences without adding requested scope or an error.
+A real zero bucket differs from a null missing observation, and a `NONE` quote has no analyst keys
+in its empty `data`. A supplied Finviz empty-row count is zero, while a wholly absent rating
+observation leaves its summary null. An observed empty Finviz list retains zeroed counts.
 
 **An analyst count is only ever its declared population.** Price-target estimators, rating analysts,
 visible rating firms, EPS-estimate contributors and rating action rows are five different scopes.
@@ -174,17 +168,19 @@ Historical stored prices never enter live-quote arbitration, and option-summary 
 become contract rows.
 
 News `providers_answered` means providers that supplied at least one valid headline, not merely a
-successful HTTP response. `provider_calls.answered` preserves the lower-level call result. Stories
+successful HTTP response. `data.provider_calls` in the news block preserves the lower-level call result;
+the outer `provider_calls` follows the served-story coverage. An empty successful payload is asked,
+with no answer in that outer coverage and no invented request failure. Stories
 are newest first, defaulting to 10 and capped at 50 on request. Unknown publication times sort last
 and stably. Same-provider duplicates never create `consensus`; a corroborated story requires at
 least two providers. Even that is not independent editorial verification because outlets can carry
 one syndicated wire report. Fewer stories than requested are returned at their true `count`, with
 `shortfall_reason`, never filler.
 
-**`ALL` does not mean every provider in the catalogue.** A tool asks only the providers that could
-serve the field. If TradingView and Yahoo answer and Finviz has no page for the instrument, that
-response is `ALL`: every provider *asked* answered. `providers_answered` lists exactly which ones
-contributed, so coverage can be read precisely.
+**`ALL` does not mean every provider in the catalogue.** A tool asks only the active providers that
+could serve the field. If Yahoo and Bloomberg answer while Finviz has no page for the instrument,
+that response is `ALL`: every active provider *asked* answered. `providers_answered` lists exactly
+which ones contributed. Disabled compatibility statuses never join this scope.
 
 **`ALL` can include Investing.com, Bloomberg and StockAnalysis.** They are entries in `PROVIDER_ORDER`,
 so `stock_quote` and `stock_prices` ask every capable one in parallel and count it in `ALL` /
@@ -211,8 +207,10 @@ The `bloomberg_*` tools are the single-source case: they ask that one provider, 
 ## Fields
 
 ### `data_provider`
-`"ALL" | "PARTIAL" | "TRADINGVIEW" | "FINVIZ" | "YAHOO" | "SA" | "INVESTING" | "BLOOMBERG" | "EQUIBLES" | "NONE"`. The single
-most important field in the response.
+`"ALL" | "PARTIAL" | "FINVIZ" | "YAHOO" | "SA" | "INVESTING" | "BLOOMBERG" | "MARKETAUX" |
+"COINGECKO" | "EQUIBLES" | "NONE"` are possible coverage values. `TRADINGVIEW` remains a retired
+enum/display compatibility label, not live coverage. Disabled calls are `NONE`, with the exact audit
+state above. The single most important field in the response.
 
 ### `verification`
 `"MULTI_SOURCE" | "SINGLE_SOURCE" | "UNAVAILABLE"`. Convenience mirror of the table above.
@@ -244,10 +242,9 @@ the choice.
 
 **The price is the live print, and it names its session.** The field that looks like "the price" is
 the regular session's value, and it stops moving when that session ends. Before comparison, each
-provider's reading is moved to the print that provider would call current: TradingView's
-`premarket_close`/`postmarket_close` when it says so in `current_session`, Yahoo's `fulldayPrice`
+provider's reading is moved to the print that provider would call current: Yahoo's `fulldayPrice`
 when it differs from `regularMarketPrice`, StockAnalysis's `extended_hours` block when it names a
-session. `stock_quote` publishes the result as `data.session` (mirrored at the envelope level), and
+session, or Finviz's independently rendered live print. `stock_quote` publishes the result as `data.session` (mirrored at the envelope level), and
 `stock_prices` per row. Investing selects its regular or extended print only from a verified page and
 uses that print's own epoch-ms timestamp. `pre_market`, `regular`, `post_market` and `overnight` are
 the values; a print whose session cannot be determined carries `session: null` rather than a guess.
@@ -284,7 +281,7 @@ never dates the other's print. `lastClose` stays in `investing_last_close_value`
 tool retains the exclusion reason under `investing_previous_close_excluded`.
 
 Investing's analyst and `investing_technical_1d` extras carry `INVESTING` single-source provenance.
-They do not enter the TradingView/Finviz average-target comparison or Tapebasis `technical_analysis`,
+They do not combine with Finviz's independently labelled analyst population or become Tapebasis `technical_analysis`,
 and analyst counts are never added. `investing_quote` returns `INVESTING` on success or `NONE` with a
 typed error on failure, never another provider's fallback number.
 
@@ -294,8 +291,8 @@ Per-field provenance, one descriptor per key in `data`:
 ```jsonc
 {
   "price":  { "source": "FINVIZ",
-              "supplied": ["TRADINGVIEW", "FINVIZ", "YAHOO", "SA"],
-              "compared": ["TRADINGVIEW", "FINVIZ", "SA"],
+              "supplied": ["FINVIZ", "YAHOO", "SA"],
+              "compared": ["FINVIZ", "SA"],
               "agreement": true },
   "peers":  { "source": "FINVIZ", "supplied": ["FINVIZ"], "compared": [], "agreement": null }
 }
@@ -305,22 +302,31 @@ Per-field provenance, one descriptor per key in `data`:
 provider whose reading was placed there. **A compared field is never labelled with more than one
 provider**, because a value sourced from multiple providers does not exist: their readings were
 compared, one was chosen, and `source` names the one that was. The earlier `{"price": "ALL"}`
-spelling collapsed that distinction and read as if the number were a joint product of every
-provider. Composite `data.news` is the documented exception: it is a merge of stories, not a chosen
-numeric reading, so its `source` is `null` and its `coverage` describes the contributing feeds. The
-descriptor separates the facts that used to be fused:
+spelling collapsed that distinction and read as if the number were a joint product of every provider.
+Composite `data.news` is the documented exception: it is a merge of stories, not a chosen numeric
+reading, so its `source` is `null` and its `coverage` describes the contributing feeds. When a tool
+has no observation, such as an unavailable sentiment score, its field descriptor has `source: NONE`
+and empty `supplied` and `compared` lists. It does not turn a missing score into a neutral
+value or assign the independently fetched `data.news` block to the sentiment backend. The news descriptor
+retains its own coverage and providers.
+
+The descriptor separates the facts that used to be fused:
 
 | Key | Meaning |
 | --- | --- |
-| `source` | The one provider whose compared reading is in `data`. Never `ALL` or `PARTIAL`; `null` for the composite `news` object |
+| `source` | The one provider whose compared reading is in `data`. Never `ALL` or `PARTIAL`; `NONE` for no observation, `null` for the composite `news` object |
 | `coverage` | Present on composite `news`: its own `ALL`/`PARTIAL`/single-provider/`NONE` coverage |
 | `supplied` | Every provider that returned a reading for this field, in display order. This answers "who answered" |
 | `compared` | Every provider whose reading was actually judged against another one. Never wider than `supplied` |
 | `agreement` | `true` every compared pair agreed, `false` a real disagreement, `null` nothing was judged |
 
-**`supplied` and `compared` are different questions, and the difference is not cosmetic.** A field
-can have four suppliers while only three of its six pairs were comparable: two prints from different
-sessions are two observations, so nothing was concluded from that pair. Reading `agreement: true` as
+**`supplied` and `compared` are different questions, and the difference is not cosmetic.** A provider
+can answer a quote yet omit a field another provider supplies. Usually a provider returns one field
+rather than another, and the served scalar still comes from a single provider. When multiple returned
+dictionaries carry that field, their comparison decides which reading wins; disagreement is the contrary
+case. `supplied` also covers statics such as peers and profile fields on providers that carry no
+comparable quote. In that case the descriptor exposes that limitation rather than silently implying
+another confirming read. Reading `agreement: true` as
 "every provider agreed" was the mistake the split exists to stop. `supplied` says who answered;
 `compared` says whose reading actually corroborated the number in `data`; `agreement` describes
 exactly that second set. A field a tool serves but does not cross-check (`previous_close` on
@@ -340,23 +346,31 @@ feeds with valid headlines, `compared` is empty and `agreement` is `null`. These
 about a numeric comparison. Per-story matching lives in `data.news.items[].providers` and
 `data.news.items[].consensus`, whose meaning is limited to provider corroboration.
 
+### `provider_calls`
+
+`asked` lists attempted provider calls, `answered` lists providers whose values were served, and
+`did_not_answer` contains requested failures included in `errors`. Unresolved instrument identities
+are not attempted empty quotes. `finalize` records these labels in display order, with the response
+coverage. Its `not_attempted` names only the retired compatibility leg; ordinary out-of-scope legs
+stay absent rather than falsely implying an Equibles or market request was withheld. A provider that answers but supplies no compared field remains `asked`
+and can have its own error, but is not claimed among providers that supplied the payload. The
+special disabled compatibility block remains the local, narrower diagnostic shown below.
+
 ### `comparisons`
 One row per compared field:
 
 ```jsonc
 {
   "field": "price",
-  "values": { "TRADINGVIEW": 331.9, "FINVIZ": 332.33, "YAHOO": 331.9, "SA": 331.9 },  // verbatim
+  "values": { "FINVIZ": 332.33, "YAHOO": 331.9 },  // verbatim
   "match": true,          // null when no pair could be compared
-  "diff": 0.43,           // largest absolute gap among comparable pairs
-  "diff_pct": 0.1294,     // largest relative gap, %
+  "diff": 0.43,           // absolute gap between the readings
+  "diff_pct": 0.1294,     // gap divided by the larger absolute reading, %
   "tolerance_pct": 0.5,   // threshold this field was judged against
   "chosen": "FINVIZ",     // which reading went into `data`
   "pairs": [              // every pairwise comparison, so no pair is hidden
-    { "between": ["TRADINGVIEW", "FINVIZ"], "tv": 331.9, "fv": 332.33,
-      "match": true, "diff": 0.43, "diff_pct": 0.1294, "tolerance_pct": 0.5 },
-    { "between": ["TRADINGVIEW", "YAHOO"], "tv": 331.9, "fv": 331.9,
-      "match": true, "diff": 0.0, "diff_pct": 0.0, "tolerance_pct": 0.5 }
+    { "between": ["FINVIZ", "YAHOO"], "tv": 332.33, "fv": 331.9,
+      "match": true, "diff": 0.43, "diff_pct": 0.1294, "tolerance_pct": 0.5 }
   ]
 }
 ```
@@ -367,8 +381,9 @@ reading or because every pair was unusable. `notice` says `Compared fields agree
 only when at least one comparison reached agreement. When comparisons exist but none reached a
 verdict, it instead says `No compared fields reached an agreement verdict.`
 
-The `tv`/`fv` keys inside a pair are historical names for "first reading" and "second reading"; the
-`between` list names the providers unambiguously and is the field to read.
+The legacy `tv`/`fv` keys inside a pair are historical local positional names for the first and
+second reading. They are not live provider evidence. The `between` list names the actual providers
+unambiguously and is the field to read.
 
 ### `comparisons[].not_comparable`
 Set on a field whose readings cannot be legitimately compared, with the reason:
@@ -376,11 +391,11 @@ Set on a field whose readings cannot be legitimately compared, with the reason:
 ```jsonc
 {
   "field": "change_percent",
-  "values": { "TRADINGVIEW": -1.8976, "FINVIZ": 0.13, "YAHOO": -1.8976, "SA": -1.8976 },
+  "values": { "FINVIZ": 0.13, "YAHOO": -1.8976 },
   "match": null,
   "not_comparable": true,
   "pairs": [
-    { "between": ["TRADINGVIEW", "FINVIZ"], "match": null,
+    { "between": ["FINVIZ", "YAHOO"], "match": null,
       "not_comparable": "prints belong to different sessions (2026-11-03 and 2026-11-04); this field is measured against a session-relative baseline, so the readings are not comparable" }
   ]
 }
@@ -410,7 +425,7 @@ supplied a reading. `match: false` is a real disagreement.
 post print from yesterday against a pre print from today. Differing named windows and undated reads
 in a shared window are both `not_comparable`. A missing `as_of_utc` or `price_timestamp` invalidates
 only the pairs containing that print, not an independent dated pair such as Yahoo/StockAnalysis.
-TradingView's regular `update_time` never dates its separate extended print. Yahoo candle timestamps
+Yahoo candle timestamps
 are emitted as parseable, UTC-aware ISO. Every `after_hours_readings` entry retains its session,
 print time, baseline and derived change, including null values when those facts are unavailable.
 
@@ -421,16 +436,15 @@ announce that no timestamp existed:
 
 ```jsonc
 {
-  "tradingview": "2026-11-04T00:59:53+00:00",   // market print time, UTC
-  "finviz": "2026-11-04T10:42:00+00:00",
-  "yahoo": "2026-11-03T21:00:01+00:00",
-  "sa": "2026-11-03T21:00:01+00:00",
-  "investing": "2026-11-04T10:40:00+00:00",
-  "bloomberg": "2026-11-04T10:27:00+00:00",
+  "finviz": "2026-11-04T15:42:00+00:00",
+  "yahoo": "2026-11-04T15:39:00+00:00",
+  "sa": "2026-11-04T15:39:00+00:00",
+  "investing": "2026-11-04T15:40:00+00:00",
+  "bloomberg": "2026-11-04T15:30:00+00:00",
   "chosen": "FINVIZ",
   "decision": "newest",
-  "newest_print": "2026-11-04T10:42:00+00:00",
-  "reason": "FINVIZ printed most recently (2026-11-04T10:42:00+00:00)"
+  "newest_print": "2026-11-04T15:42:00+00:00",
+  "reason": "FINVIZ printed most recently (2026-11-04T15:42:00+00:00)"
 }
 ```
 
@@ -444,8 +458,8 @@ instead of parsing `reason`:
 | `no_timestamp` | No provider exposed a parseable print time | - |
 
 Only providers that share the newest instant are tie-break candidates, so a stale provider can never
-win a tie against fresher ones. Ties are broken by the documented order (`FINVIZ`, `TRADINGVIEW`,
-`YAHOO`, `SA`, `INVESTING`, `BLOOMBERG`); with no usable timestamp at all, the value comes from the first provider
+win a tie against fresher ones. Ties are broken by the documented order (`FINVIZ`, `YAHOO`, `SA`,
+`INVESTING`, `BLOOMBERG`); with no usable timestamp at all, the value comes from the first provider
 in that order that answered. The order is fixed and stated in `reason`, never implicit.
 
 ### `resolutions`
@@ -453,9 +467,6 @@ How each provider's ticker was derived for this call:
 
 ```jsonc
 {
-  "TRADINGVIEW": { "query": "AAPL", "provider": "TRADINGVIEW",
-                   "symbol": "NASDAQ:AAPL", "venue": "NASDAQ",
-                   "method": "search", "confidence": 0.75, "note": "" },
   "FINVIZ":      { "symbol": "AAPL", "method": "normalise", ... },
   "YAHOO":       { "symbol": "AAPL", "method": "alias", ... },
   "SA":          { "symbol": "aapl", "method": "mechanical", ... },
@@ -470,15 +481,13 @@ provider's own symbol search, verified against its quote endpoint), `normalise`/
 documented spelling rule, used by providers with no search endpoint), or `none` (not carried). A
 `none` resolution carries a `note` explaining why, and becomes `NOT_ATTEMPTED` rather than an error.
 
-This is the field to read when a symbol behaved unexpectedly. `XAUUSD` shows `OANDA:XAUUSD` for
-TradingView, `XAUUSD:CUR` for Bloomberg (from the registry row, `method: alias`), no Yahoo ticker
-(Yahoo has no spot-gold pair, `XAUUSD=X` is a 404) and notes from Finviz and StockAnalysis saying
-they carry US equities and ETFs only. `WTI` shows `FX:USOIL` for TradingView, never `NYSE:WTI`
-(W&T Offshore, an equity whose ticker happens to match), and `CL1!` shows `GC=F`-style futures
-spellings (`CL=F` for Yahoo, `CL1:COM` for Bloomberg). `WTI=F` folds onto the same front-month
-future (`CL1!`) instead of falling into search, where TradingView resolves it to `XETR:WTIF`, the
-WisdomTree Japan ETF. `NDX` and `^NDX` both resolve through the registry row (`NASDAQ:NDX`,
-`^NDX`, `NDX:IND`) with Finviz and StockAnalysis reported as not carried.
+This is the field to read when a symbol behaved unexpectedly. `XAUUSD` shows `XAUUSD:CUR` for
+Bloomberg from the registry row, no Yahoo ticker (Yahoo has no spot-gold pair), and notes from
+Finviz and StockAnalysis saying they carry US equities and ETFs only. `CL1!` addresses the
+front-month future as `CL=F` for Yahoo and `CL1:COM` for Bloomberg. `NDX` and `^NDX` both resolve
+through the registry row as `^NDX` and `NDX:IND`, with Finviz and StockAnalysis reported as not
+carried. Legacy resolver calls for the retired provider return `method: none` with a disabled note,
+make no lookup, and supply no live quote resolution.
 
 ### `cross_checked` / `reconciliation_leg`
 Present on the `bloomberg_*` tools, both `false`: that call asked a single provider, so its payload
@@ -491,8 +500,7 @@ because there the answer is implied by `data_provider` and `comparisons`.
 Where each provider's data actually came from: upstream URL or dataset name.
 
 ```jsonc
-{ "TRADINGVIEW": "scanner.tradingview.com",
-  "FINVIZ": "https://finviz.com/stock?t=AAPL",
+{ "FINVIZ": "https://finviz.com/stock?t=AAPL",
   "YAHOO": "query1.finance.yahoo.com chart API",
   "SA": "https://stockanalysis.com/api/quotes/s/aapl",
   "INVESTING": "https://www.investing.com/equities/apple-computer-inc",
@@ -509,11 +517,46 @@ Real failures only:
 { "provider": "FINVIZ", "code": "UPSTREAM_TIMEOUT", "message": "..." }
 ```
 
-`NOT_ATTEMPTED` is **excluded**. It means "this provider has no such capability" (Finviz has no spot
-gold quote, TradingView publishes no options chain), which is a structural fact, not an error. Once
-`stock_quote` has resolved a provider's symbol, an empty answer is `NO_DATA`, not `NOT_ATTEMPTED`.
-When no supported resolver can identify the requested symbol, `stock_quote` fails early with
-`INVALID_TICKER` and does not manufacture a Bloomberg URL for it.
+`NOT_ATTEMPTED` is **excluded**. It means "this provider has no such capability", such as Finviz not
+carrying a spot gold quote, which is a structural fact, not an error. Once `stock_quote` has resolved
+an active provider's symbol, an empty answer is `NO_DATA`, not `NOT_ATTEMPTED`. When no supported
+resolver can identify the requested symbol, `stock_quote` fails early with `INVALID_TICKER` and does
+not manufacture a Bloomberg URL for it. Its `provider_calls` retains any attempted Yahoo or Investing
+search failures instead of hiding them behind that early return. An explicit class-suffixed Bloomberg
+id is admitted directly. Bare normalized Finviz and StockAnalysis addresses do not open a guessed
+Bloomberg US id by themselves; `stock_prices` uses this same admission rule.
+
+### Disabled compatibility is auditable, not an error
+
+The nine disabled legacy TV-only compatibility handlers and an unsupported `stock_screener.country`
+return a local, network-free disabled result. The envelope always has `data_provider: NONE`,
+`verification: UNAVAILABLE`, `providers_answered: []`, `data: null`, `errors: []`, and
+`availability: DISABLED`. Its ordinary warning carries the retirement reason without asserting a
+network failure. The exact local capability status and technical call audit are:
+
+```jsonc
+"tradingview": {
+  "status": "DISABLED",
+  "provider": "TRADINGVIEW",
+  "attempted": false,
+  "code": "NOT_ATTEMPTED",
+  "reason": "..."
+},
+"provider_calls": {
+  "asked": [],
+  "answered": [],
+  "did_not_answer": [],
+  "not_attempted": ["TRADINGVIEW"],
+  "coverage": "NONE"
+}
+```
+
+Read `tradingview.reason` for why the feature is disabled. `TRADINGVIEW` is a compatibility label,
+not an attempted or failed provider. `TRADINGVIEW` never appears in these envelopes as
+`data_provider`, `verification` or `providers_answered`. The disabled leg contributes no requested scope, ordinary error
+accounting, `PARTIAL` coverage, source, comparison, health warning or degraded state. These semantics
+also apply to the retired status inside independently supplied Finviz/Yahoo `technical_analysis`:
+its absence does not add a provider error or downgrade the independent observations.
 
 `stock_prices` repeats attempted failures in each affected row's `errors` and explains them in its
 `misses` map. Every error carries both `provider` and `symbol`; provider exception codes are retained.
@@ -591,13 +634,13 @@ readings are not flagged over rounding noise.
 | session open/high/low | 0.5 % | Same session, different print moments; open is compared only where both sides publish it |
 | P/E | 2 % | Rounding in the Finviz snapshot |
 | RSI(14) | 5 % (floor 0.5) | Different lookback windows |
-| average analyst target | 0.1 % | TradingView/Finviz only; Finviz rounds its displayed mean target, and Investing's forecast population stays separate |
+| analyst targets and counts | no cross-provider comparison | Finviz and Investing retain separately labelled observations and populations |
 | market cap | 2 % field tolerance, structurally `not_comparable` | Providers can use different share-count bases and as-of dates; Investing readings stay provider-labelled |
 | volume | 1 % | Intraday accumulation timing |
 | index level | 0.5 % | Same index, different print times |
 | VIX level | 3 % | A volatility gauge that moves percent-level within a minute |
 | options volume | 5 % ; open interest 1 % | Different snapshot moments |
-| backtest metric | 0–5 % per metric | Two independent OHLCV feeds |
+| backtest metric | no cross-provider comparison | Yahoo OHLCV and local strategy calculations are explicitly single-source |
 
 Tolerances are per-field in `tools_market._quote_specs()` and at the comparison sites, and are echoed
 back in each `comparisons` row.
@@ -629,9 +672,8 @@ and one of 0.31 % are answers to different questions, one second apart. On an FX
 readings stay visible. This is instrument-level, not provider-level: it applies whenever any provider
 resolved the symbol to `forex` or `currency`.
 
-The 900 s ceiling is measured, not arbitrary: two *live* endpoints were observed 604 s apart on a
-thin contract (gold futures, TradingView 09:13:15Z vs Yahoo 09:03:11Z), so a tighter value would
-discard valid comparisons in order to look strict. `price` gets the same three timestamp guards: a
+The 900 s ceiling is measured, not arbitrary. It accommodates nearby prints on thin contracts
+without discarding valid comparisons merely to look strict. `price` gets the same timestamp guards: a
 price points at an instant, so two prints 20 minutes apart are two observations and their difference
 is the market moving, not a provider conflict.
 
@@ -641,32 +683,39 @@ is the market moving, not a provider conflict.
 {
   "data_provider": "ALL",
   "verification": "MULTI_SOURCE",
-  "providers_answered": ["TRADINGVIEW", "FINVIZ", "YAHOO", "SA", "INVESTING", "BLOOMBERG"],
-  "notice": "Every provider asked answered (TradingView, Finviz, Yahoo Finance, StockAnalysis, Investing.com and Bloomberg). Coverage is ALL; agreement is a separate axis. Compared fields agree within tolerance. The value shown is FINVIZ's because it printed more recently than the other providers'. Not cross-checked, because the providers' readings have no shared basis for comparison: change_percent, previous_close, volume.",
-  "data": { "price": 332.33, "change_percent": 0.13, ... },   // one value per field
+  "providers_answered": ["FINVIZ", "YAHOO", "SA", "INVESTING", "BLOOMBERG"],
+  "notice": "Every provider asked answered (Finviz, Yahoo Finance, StockAnalysis, Investing.com and Bloomberg). Coverage is ALL; agreement is a separate axis. Compared fields agree within tolerance. The value shown is FINVIZ's because it printed more recently than the other providers'.",
+  "data": { "price": 332.33, "previous_close": 331.9, ... },   // one value per field
   "fields": { "price": { "source": "FINVIZ",
-                          "supplied": ["TRADINGVIEW", "FINVIZ", "YAHOO", "SA", "INVESTING", "BLOOMBERG"],
-                          "compared": ["TRADINGVIEW", "FINVIZ", "YAHOO", "SA", "INVESTING", "BLOOMBERG"],
+                          "supplied": ["FINVIZ", "YAHOO", "SA", "INVESTING", "BLOOMBERG"],
+                          "compared": ["FINVIZ", "YAHOO", "SA", "INVESTING", "BLOOMBERG"],
                           "agreement": true },
               "peers": { "source": "FINVIZ", "supplied": ["FINVIZ"], "compared": [], "agreement": null } },
-  "freshness": { "chosen": "FINVIZ", "decision": "newest",
-                 "reason": "FINVIZ printed most recently (2026-11-04T10:42:00+00:00)" },
+  "freshness": {
+    "finviz": "2026-11-04T15:42:00+00:00",
+    "yahoo": "2026-11-04T15:39:00+00:00",
+    "sa": "2026-11-04T15:39:00+00:00",
+    "investing": "2026-11-04T15:40:00+00:00",
+    "bloomberg": "2026-11-04T15:30:00+00:00",
+    "chosen": "FINVIZ", "decision": "newest",
+    "newest_print": "2026-11-04T15:42:00+00:00",
+    "reason": "FINVIZ printed most recently (2026-11-04T15:42:00+00:00)"
+  },
   "comparisons": [
     { "field": "price", "match": true,
-      "values": { "TRADINGVIEW": 331.9, "FINVIZ": 332.33, "YAHOO": 331.9, "SA": 331.9, "INVESTING": 332.32, "BLOOMBERG": 332.1 },
-      "diff_pct": 0.1294, "chosen": "FINVIZ" },
-    { "field": "change_percent", "match": null, "not_comparable": true,
-      "values": { "TRADINGVIEW": -1.8976, "FINVIZ": 0.13, "YAHOO": -1.8976, "SA": -1.8976 } }
+      "values": { "FINVIZ": 332.33, "YAHOO": 331.9, "SA": 331.9, "INVESTING": 332.32, "BLOOMBERG": 332.1 },
+      "diff": 0.43, "diff_pct": 0.1294, "tolerance_pct": 0.5, "chosen": "FINVIZ" }
   ],
-  "warnings": ["Not cross-checked (no shared basis for comparison): change_percent, previous_close, volume"],
+  "warnings": [],
   "degraded": false
 }
 ```
 
-Read it as: *every provider asked answered. Their prices agree within 0.13 %, so the price shown is a
-corroborated reading. Finviz is mid-session while the others are at the prior close, so the
-day-change figures were not compared, and the response says so rather than pretending they conflicted
-or that they agreed.*
+Read it as: *every provider asked answered. All displayed prints are in the same session and at
+most 12 minutes apart, so every pair is comparable and agrees within 0.13 %. The FINVIZ reading is
+newest among these compared prints, so its 332.33 price is shown. The largest gap is 0.43 divided
+by the larger of 332.33 and 331.9, or 0.1294 %. Day-change readings from different sessions would
+instead retain their values with explicit `not_comparable` reasons, as illustrated earlier.*
 
 ## A worked disagreement
 
@@ -674,25 +723,31 @@ or that they agreed.*
 {
   "data_provider": "ALL",
   "verification": "MULTI_SOURCE",
-  "notice": "Every provider asked answered ... NOTE: the providers disagree on price; every reading appears in `comparisons` and the response holds a single value. The value shown is TRADINGVIEW's because it printed more recently. The conflict is reported, not silently resolved.",
+  "notice": "Every provider asked answered ... NOTE: the providers disagree on price; every reading appears in `comparisons` and the response holds a single value. The value shown is YAHOO's because it printed more recently. The conflict is reported, not silently resolved.",
   "data": { "price": 331.9, ... },          // one value: the newest print
-  "fields": { "price": { "source": "TRADINGVIEW",
-                          "supplied": ["TRADINGVIEW", "FINVIZ"],
-                          "compared": ["TRADINGVIEW", "FINVIZ"],
+  "fields": { "price": { "source": "YAHOO",
+                          "supplied": ["FINVIZ", "YAHOO"],
+                          "compared": ["FINVIZ", "YAHOO"],
                           "agreement": false } },
-  "freshness": { "chosen": "TRADINGVIEW", "decision": "newest",
-                 "reason": "TRADINGVIEW printed most recently (2026-11-03T21:00:01+00:00)" },
+  "freshness": {
+    "finviz": "2026-11-03T20:58:00+00:00",
+    "yahoo": "2026-11-03T21:00:01+00:00",
+    "chosen": "YAHOO", "decision": "newest",
+    "newest_print": "2026-11-03T21:00:01+00:00",
+    "reason": "YAHOO printed most recently (2026-11-03T21:00:01+00:00)"
+  },
   "comparisons": [
     { "field": "price",
-      "values": { "TRADINGVIEW": 331.9, "FINVIZ": 300.0 },
-      "match": false, "diff_pct": 9.6, "chosen": "TRADINGVIEW" }
+      "values": { "YAHOO": 331.9, "FINVIZ": 300.0 },
+      "match": false, "diff": 31.9, "diff_pct": 9.6113, "chosen": "YAHOO" }
   ],
   "warnings": ["Providers disagree on: price"],
   "degraded": false
 }
 ```
 
-Read it as: *every provider answered, two contradict each other by 9.6 %, and nothing was hidden.*
+Read it as: *every provider asked answered, the two readings differ by 9.6113 %, and nothing was
+hidden.*
 `data.price` holds **one** value, the newest print. The losing value is one field away in
 `comparisons`, and the notice says exactly that.
 

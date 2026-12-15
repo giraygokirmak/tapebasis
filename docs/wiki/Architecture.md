@@ -15,15 +15,14 @@
       │              health_state.json  (baselines + last verdicts)
       │
       ▼
-  symbols.resolve()  ──►  one ticker per provider, cached 1 h
+  symbols.resolve()  ──►  active-provider aliases, native search or mechanical identity, cached 1 h
       │
       ▼
-  reconcile.ask(tv_fn, fv_fn, yh_fn, sa_fn=sa_fn, investing_fn=investing_fn,
-                bb_fn=bb_fn)  ──►  asyncio.gather, never raises
+  reconcile.ask(None, fv_fn, yh_fn, sa_fn=sa_fn, investing_fn=investing_fn,
+                bb_fn=bb_fn)  ──►  active providers run concurrently
+      │  The retained tv callable is None. Independent successes have no retired scope.
       │
-      ├──► tv_access ──► providers/tradingview/native ──► scanner.tradingview.com
-      │                                              ├──► data.tradingview.com (ws)
-       │                                              └──► www.tradingview.com forecast (auxiliary)
+      ├──► disabled legacy handler ──► local disabled response, no network or limiter
       ├──► fv_access ──► providers/finviz ─────────────► finviz.com (HTML + /api/*)
       ├──► yh_access ──► Yahoo chart API ──────────────► query1.finance.yahoo.com
       ├──► sa_access ──► StockAnalysis quote API ─────► stockanalysis.com/api/quotes/s/<t>
@@ -31,6 +30,7 @@
       └──► bb_access ──► curl_cffi (TLS impersonation) ► bloomberg.com/quote/<id>
 
   tools_bloomberg ──► bb_access (same adapter, one provider asked, so single-source)
+  Independent direct paths ──► Yahoo history/snapshot; CoinGecko pulse; Marketaux news/sentiment
 
   tools_equibles / tools_equibles_families ──► eq_access ──► api.equibles.com/v1 REST only
        │                    │
@@ -49,9 +49,9 @@
   tools_health ──► local Equibles key presence + last real public quota headers
        │             no Equibles upstream health request
        ▼
-      │  every request above goes through ratelimit.limiter(PROVIDER)
+      │  active comparison requests use configured pacing; disabled calls use none
       ▼
-  Pair(tv=Attempt, fv=Attempt, yh=Attempt, sa=Attempt, bb=Attempt)
+  Pair(explicit attempts for each requested provider, including optional Equibles adapters)
       │
       ▼
   reconcile.finalize() ──► merge_many() ──► comparisons + per-field fields
@@ -84,7 +84,7 @@ src/tapebasis/
 ├── sentiment.py          token-free headline scoring (VADER + finance lexicon)
 ├── symbols.py            dynamic per-provider symbol resolution, the instrument registry
 ├── health.py             upstream probes, fingerprints, drift state, background loop
-├── tv_access.py          typed access to TradingView's own data
+├── tv_access.py          local disabled guard and inert compatibility limiter state
 ├── fv_access.py          typed access to the Finviz provider
 ├── yh_access.py          typed access to the Yahoo Finance provider
 ├── bb_access.py          typed access to bloomberg.com (reconciliation leg, curl_cffi)
@@ -101,12 +101,12 @@ src/tapebasis/
 ├── catalog.py            plain-data tool catalogue (providers + comparison strategy)
 ├── tools_market.py       the 9 multi-source market tools
 ├── tools_finviz.py       the 7 Finviz-only tools
-├── tools_tradingview.py  TradingView-only tools + combined_analysis
-├── tools_bloomberg.py    the 2 Bloomberg-only tools (one provider asked)
+├── tools_tradingview.py  disabled compatibility + independent Yahoo/CoinGecko/Marketaux tools
+├── tools_bloomberg.py    Bloomberg quote and market board (one provider asked)
 ├── tools_health.py       tapebasis_health + tapebasis_tool_map
+├── services/             local calculations and direct CoinGecko access
+├── marketaux_service.py  direct Marketaux access
 └── providers/
-    ├── tradingview/      provider layer (scanner, chart ws, TA, backtest, …)
-    │   └── native.py     TradingView-only scanner + websocket client
     └── finviz/           provider layer (quote HTML, screener, ownership, …)
 ```
 
@@ -120,8 +120,7 @@ access module and its own upstream:
 | Leg | Access module | Upstream |
 | --- | --- | --- |
 | Equibles (separate, not a reconciliation leg) | `tools_equibles.py` → `eq_access.py` | Official `api.equibles.com/v1` REST, Bearer authentication; never a web page |
-| TradingView | `tv_access.py` → `providers/tradingview/native.py` | `scanner.tradingview.com` (quotes, screener, mean target and range, rating mean and count, five rating buckets), `www.tradingview.com/symbols/{symbol}/forecast-price-target/` (target-estimate population), `data.tradingview.com` (chart websocket for OHLCV) |
-| TradingView (overnight) | `tv_access.py` → `providers/tradingview/quote_socket.py` | `data.tradingview.com` quote websocket; `qsd` deltas merge into the preceding symbol snapshot |
+| Direct independent APIs | `marketaux_service.py`, `news.py`, `services.bitcoin_market_service` | Direct Marketaux news/sentiment and CoinGecko bitcoin context; never a retired provider's feed |
 | Yahoo (overnight) | `yh_access.py` | `/v7/finance/quote?overnightPrice=true` with a cookie-bound guest crumb; separate from the chart API |
 | Finviz | `fv_access.py` | `finviz.com` HTML pages and `/api/*` JSON islands; the quote page's `AnalystRatings` SSR props supply visible rating rows and their distinct-firm count |
 | Yahoo Finance | `yh_access.py` | `query1.finance.yahoo.com/v8/finance/chart` |
@@ -129,21 +128,17 @@ access module and its own upstream:
 | Bloomberg | `bb_access.py` | `bloomberg.com/quote/<id>` and `/markets/rates-bonds`, through `curl_cffi` |
 | Investing.com | `investing_access.py` | Native `/instruments/search`, then the exact returned equity or ETF page through `curl_cffi` |
 
-An earlier version of this server had TradingView's price come from Yahoo's chart API. That made the
-two legs the same upstream wearing different labels: a comparison that could only ever agree. The
-legs are now genuinely distinct, and `sources` names the upstream each one actually called.
-
-`native.py` exists because TradingView's scanner and its chart websocket are the only two
-TradingView-native interfaces available without a key. Quotes, fundamentals, whole-market screens and
-index snapshots come from one scanner POST; OHLCV history, which the scanner does not expose, comes
-from the websocket.
+`sources` identifies the upstream each active leg really called. `tv_access.py` is a local
+`NotApplicable` guard, not live access. Descriptive `limiter_state()` reports `enabled: false` and
+creates no request or limiter. No retired endpoint can be reached through it. The
+`tools_tradingview.py` module name is
+retained only for compatibility, and does not change the provider identity of its independent tools.
 
 ### `providers/` is kept as an isolated layer
 
-Provider implementations live under `providers/` with their upstream handling, HTML parsers, retry
-logic and rate limiting intact, and their import paths rewritten. Keeping them self-contained means tested
-behaviour stays stable and upstream fixes can be carried over independently. The orchestration layer
-is the only code that defines the tool contract; it never reaches into provider internals.
+The retained `providers/` boundary contains Finviz's upstream handling, HTML parsers and retry
+logic. The orchestration layer defines the tool contract and reaches those capabilities through the
+Finviz access adapter rather than constructing provider-specific requests inside each tool.
 
 Provider code does not import anything from the orchestration layer. That one-way dependency is what
 keeps the boundary real rather than decorative. It is why the token-free sentiment fallback lives in
@@ -238,18 +233,18 @@ Its quote surface is the same consolidated tape Yahoo serves, so the pair is wea
 rather than two independent witnesses. That is documented instead of being presented as extra
 coverage, following the Bloomberg precedent.
 
-### `tv_access.py` / `fv_access.py` / `yh_access.py` / `sa_access.py` are adapters, not wrappers
+### Active access modules are adapters, not wrappers
 
-The providers return different shapes for the same concept: Finviz uses
-`lastVolume`/`openInterest`/`bidPrice`, Yahoo uses `volume`/`openInterest`/`bid`, TradingView's
-scanner uses `close`/`update_time`. The adapters normalise shapes *and* convert provider exceptions
+The active providers return different shapes for the same concept: Finviz uses
+`lastVolume`/`openInterest`/`bidPrice`, while Yahoo uses `volume`/`openInterest`/`bid`.
+The adapters normalise shapes *and* convert provider exceptions
 into `ProviderError`. That single conversion point is why `reconcile.py` can promise never to raise:
 by the time an exception reaches it, it is already an envelope-ready dict.
 
-They are also where a blocking call is pushed off the event loop. `stock_screener_service.screen_stocks`
-is synchronous (pandas + requests); it runs in the dedicated provider thread pool
+They are also where a blocking call is pushed off the event loop. Finviz's native screen
+is synchronous; it runs in the dedicated provider thread pool
 (`blocking_pool.run`), not the loop's default executor, so a slow screener cannot starve a fast path
-that needs a worker. Awaiting it directly raises
+that needs a worker. Await a plain dict directly and Python raises
 `TypeError: object dict can't be used in 'await' expression`, which the reconciler would then record
 as a provider outage: a silent demotion to single-source.
 
@@ -265,11 +260,11 @@ ticker that fails six layers later. The resolver instead:
 2. Takes an explicit `EXCHANGE:SYMBOL` at face value for that provider.
 3. Applies only mechanical conventions that have been confirmed against the live endpoint
    (`XXXYYY` → `XXXYYY=X` when both halves are real currency codes, `BTCUSD` → `BTC-USD`).
-4. Falls back to each provider's own symbol search, ranking hits by exact-ticker match, asset class
-   and venue preference, with a confidence floor so "something vaguely similar" is never used.
-5. **Verifies against the quote endpoint.** TradingView's search offers `OANDA:BTCUSD`; its scanner
-   has no row for it. Resolution that stops at search hands the quote path a ticker it cannot quote
-   and a real instrument is reported as unavailable.
+4. Falls back to each active provider's own symbol search or page probe, ranking hits by exact-ticker match, asset class
+   and venue preference, with a confidence floor so a vaguely similar symbol is never used.
+5. Verifies the active read path. Finviz uses a native page probe, Yahoo ranking feeds its chart
+   path, and Investing requires the returned page to repeat the complete native identity. Search
+   alone does not excuse replacing an unsupported symbol with a plausible-looking same-named listing.
 6. Returns `none` with a reason for instruments a provider genuinely does not carry, never a
    fabricated ticker. Yahoo has no spot-gold pair; `XAUUSD=X` returns HTTP 404.
 
@@ -279,7 +274,8 @@ Results are cached per `(provider, query)` for an hour.
 
 One module decides what "agree" means, what happens on partial failure, what the notice says, and
 which reading a field resolves to. If comparison semantics lived in each tool, `stock_quote` and
-`market_indices` would drift apart.
+`market_indices` would drift apart. Yahoo-only backtests and snapshots use direct single-provider
+response paths instead of inflating their coverage with not-attempted capabilities.
 
 It also owns the distinction between a *disagreement* and a *non-comparison*. `compare_values`
 accepts observation times plus guards (`max_skew_seconds`, `session_boundary`, `max_age_seconds`);
@@ -293,8 +289,7 @@ judged.
 ### `freshness.py` decides *which* number
 
 Resolving to a single value needs a tie-break that is defensible, not arbitrary. `freshness.py`
-parses each provider's **print** timestamp, TradingView's `update_time` epoch, Yahoo's
-`regularMarketTime` epoch, Finviz's rendered `"Nov 03 • 3:59 PM ET"` and StockAnalysis's `ts` epoch
+parses each active provider's **print** timestamp, Yahoo's `regularMarketTime` epoch, Finviz's rendered `"Nov 03 • 3:59 PM ET"` and StockAnalysis's `ts` epoch
 milliseconds, into UTC and hands the newest one to `reconcile.py`.
 
 Print time, not fetch time: a quote fetched a second ago can still carry yesterday's close, so
@@ -313,18 +308,18 @@ each provider would call current, with the session and the field it was read fro
 
 Each provider publishes the live print under a different name while the obvious field holds the
 regular session's value, so the resolution is per provider rather than one rule over a shared field
-name. TradingView states its session in `current_session` and its extended print in
-`premarket_close`/`postmarket_close`; Yahoo publishes `fulldayPrice` beside a frozen
+name. Yahoo publishes `fulldayPrice` beside a frozen
 `regularMarketPrice`; StockAnalysis puts the current extended print in `extended_hours`. The module is
 pure, makes no request, and returns a provider's value unchanged when that provider names no session,
 so a feed is never credited with a print it did not send.
 
 `current_session()` adds the calendar check needed for a venue block to be called current: its print
 must lie in the response clock's current session, including the prior evening's start after midnight.
-For overnight comparison, `session_window_start()` derives the print's own 20:00 ET occurrence start,
-including the final second before 04:00 ET. `stock_extended_hours` records that start so two prints on
-different nights are not treated as the same observation merely because both are named `overnight`.
-A closed venue's final print remains readable but has `is_current: false`.
+For the Yahoo-only overnight observation, `session_window_start()` derives the print's own 20:00 ET
+occurrence start, including the final second before 04:00 ET. `stock_extended_hours` records that
+start with the sole reading so its calendar occurrence is unambiguous. A one-reading result makes no
+corroboration claim, and different nights are never presented as one observation. A closed venue's
+final print remains readable but has `is_current: false`.
 
 ### `ratelimit.py` is one gate per upstream
 
@@ -339,9 +334,8 @@ The details matter in two places:
 
 - **Yahoo** starts answering `429` after a short burst and stays angry. It runs one request at a time
   1 s apart, with a cooldown that backs off from 5 s to 120 s and decays on success.
-- **TradingView's websocket** signals a block as `invalid symbol` or `resolve error`, not `429`. Those
-  are treated as rate limiting (they are IP-scoped, not ticker-scoped), so a busy process does not
-  report a valid symbol as nonexistent.
+- **Bloomberg and Investing** use browser TLS transport with independent pacing. A refusal or
+  transport failure retains its provider identity; it is not reinterpreted as a disabled capability.
 
 The pace is applied once per request. A request body that waits for its turn again after the
 limiter already did would spend a whole extra `min_interval` on every call, so the waiting lives in
@@ -355,8 +349,8 @@ event loop, created on first use and closed by the lifespan. Pools are keyed wea
 closed loop's connections go with it and the hermetic suite never inherits one test's socket.
 
 Measured against the live upstreams, the handshake a fresh client paid per request was the largest
-single term in a warm response: Yahoo chart 1324-2019 ms versus 62-70 ms reused, TradingView symbol
-search 5555 ms versus 80-284 ms, Yahoo symbol search 5508 ms versus 56-61 ms, Bloomberg's page
+single term in a warm response: Yahoo chart 1324-2019 ms versus 62-70 ms reused, Yahoo native symbol
+search 5508 ms versus 56-61 ms, Bloomberg's page
 325-725 ms versus 176 ms. Pooling changed no upstream contract and no pacing value.
 
 The module also warms the resolver at startup (`warm_origins`). On a host whose `/etc/nsswitch.conf`
@@ -370,26 +364,31 @@ Every shaper is a pure `dict → dict` function: no I/O, no clock, no randomness
 mapping unit-testable without network, and auditable: you can read exactly which raw key becomes
 which output field.
 
-### `catalog.py` is plain data
+### `catalog.py` is metadata only
 
-No imports, no side effects. `tapebasis_tool_map` costs nothing to serve, so an agent can inspect
-capabilities before spending upstream requests.
+The rows are plain data grouped with the locally frozen Equibles route catalogue. They import no
+provider client and make no upstream request. `tapebasis_tool_map` costs no upstream call, so an agent
+can inspect capabilities and disabled-compatibility boundaries before requesting data.
 
 ## The fan-out contract
 
 ```python
-async def ask(tv_fn, fv_fn, yh_fn) -> Pair
+async def ask(tv_fn=None, fv_fn=None, yahoo_fn=None, bb_fn=None,
+              sa_fn=None, investing_fn=None, eq_fn=None) -> Pair
 ```
 
-- The provider coroutines run concurrently via `asyncio.gather`.
+- Active provider coroutines run concurrently via `asyncio.gather`. The first `tv_fn` position is
+  retained for signature compatibility but is always skipped as disabled; it creates no request or
+  provider scope. `eq_fn` runs only when an explicitly gated Equibles adapter supplies it.
 - A `None` callable is not a failure: it becomes `NOT_ATTEMPTED` ("this provider has no such
   capability"), which is excluded from `errors`.
 - Any exception is caught and converted. `ask` **never** raises.
 - The slowest provider determines latency; a fast failure does not cancel the other legs.
 
-Tools pass `None` where a provider genuinely cannot contribute: `market_snapshot` passes `None` for
-Finviz (no breadth), `stock_screener` passes `None` for Yahoo (no screener endpoint), and the backtests
-pass `None` for Finviz (no OHLCV history).
+`stock_screener` asks only Finviz, backtests and `market_snapshot` use only Yahoo, and bitcoin
+market context uses only CoinGecko. Their real provider paths are labelled directly; none creates a
+retired-provider attempt. `single(provider, value)` keeps other ordinary reconciliation legs outside
+the response's asked set.
 
 ## Four ways a response is built
 
@@ -400,9 +399,9 @@ pass `None` for Finviz (no OHLCV history).
 | `compare_values(...)` inside a tool | Comparison is per-row or per-symbol | A comparison block embedded in the payload |
 | `single(provider, value)` | Only one provider serves this capability at all | That provider's label, other legs `NOT_ATTEMPTED` |
 
-One tool needs two sequential `ask` calls because one provider's answer defines the universe the
-other is asked about: `stock_screener` (TradingView ranks, Finviz is then asked about exactly those
-tickers). Every other fan-out is a single round of parallel calls.
+`stock_screener` keeps one Finviz-native ranking. It reads consecutive Finviz pages as needed,
+without requesting another ranking or comparing unrelated screen populations. Other fan-out tools do
+not use one provider's screen to define another provider's universe.
 
 ## Health monitor lifecycle
 
@@ -416,8 +415,8 @@ Tool calls only **read** the cached verdict, so a health probe never adds latenc
 
 The provider layer contains both sync and async code paths. Anything sync is pushed to a worker
 thread in a dedicated bounded pool (`blocking_pool.run`, `TAPEBASIS_BLOCKING_THREADS`), so a blocking
-pandas/requests scraper or backtest computation cannot stall the event loop for other in-flight tool
-calls, and cannot occupy every thread of the loop's default executor either.
+provider read, option parse or backtest computation cannot stall the event loop for other in-flight
+tool calls, and cannot occupy every thread of the loop's default executor either.
 
 Three pieces keep a fan-out from paying for the same work twice. Each upstream gets one pooled HTTP
 client per event loop (`http_pool.py`). Identical requests that arrive in the same instant are merged
