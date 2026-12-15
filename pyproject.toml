@@ -1,6 +1,6 @@
 [project]
 name = "tapebasis"
-version = "1.2.1"
+version = "1.2.2"
 description = "MCP server that compares Finviz, Yahoo Finance, StockAnalysis, Investing.com and Bloomberg market data, serves separate authenticated Equibles fundamentals and positioning tools, labels every response with explicit provenance, and monitors upstream schema drift"
 readme = "README.md"
 requires-python = ">=3.10,<3.14"

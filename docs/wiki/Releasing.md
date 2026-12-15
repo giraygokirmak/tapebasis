@@ -1,5 +1,13 @@
 # Releasing
 
+The declared `1.2.2` candidate contains the TradingView retirement and supported-version test fixes.
+The completed `v1.2.1` release below belongs to a different immutable source commit and retains its
+existing published bytes. The new candidate uses `v1.2.2`; no old tag or registry version is moved.
+Publication remains conditional on green tag validation, tested artifacts, protected environment
+approval and any required npm staging approval. Until those complete, `1.2.2` is not described as
+available in PyPI, npm, GHCR, the MCP Registry or a GitHub Release. Main-branch validation alone
+cannot publish the candidate or advance a GHCR alias.
+
 The `v1.2.1` publication began on immutable tag commit
 `f1bf2ee0aa1154fcff4e23d44c2dd9e418d4ae69`. Protected tag run `44525524919` passed all supported
 Python versions and built the source artifacts. Its approved Publish job `135568133543` uploaded the
@@ -181,7 +189,11 @@ publishable registry content absent. Do not move the tag or rebuild replacement 
    advance only `1.2`, `1` and `latest`, each after a second live match to the verified `1.2.0`
    root digest `sha256:91e9f419c8abff54ab9f35285e6306731df1736b8db43959f0d45b0805647c39`. Read-only
    GHCR inspection on 2026-11-19 found `1.2`, `1`, `1.2.0` and `latest` at that predecessor and
-   `1.2.1` absent. The options are valid only for their hard-coded versions.
+   `1.2.1` absent. Independently reviewed `1.2.2` normal publication and its package continuation
+   advance only `1.2`, `1` and `latest`, each after a second live match to the verified `1.2.1`
+   root digest `sha256:ecf86d6ec6ab0bfbcc84a1cfc7fcde2d41065312ba4474af252bf9326a5b71e9`. Read-only
+   GHCR inspection on 2026-12-15 found `1.2.1`, `1.2`, `1` and `latest` at that predecessor and
+   `1.2.2` absent. The options are valid only for their hard-coded versions.
    An exact-version conflict, unrelated conflict, wrong predecessor, wrong version, authorization
    failure or transport failure cannot advance the affected alias. A successfully imported exact tag
    or an earlier approved alias is not retried unnecessarily. Other ordinary tag publications, other
@@ -243,8 +255,8 @@ publication jobs use non-cancelling concurrency within their class, so two packa
   results for a finite interval and require eventual verified content. GHCR distinguishes HTTP 404
   absence through its registry API and compares `Docker-Content-Digest` with the tested OCI archive.
   Unrelated error text, authorization failures and conflicting digests never authorize a write. The
-  release-bound reviewed alias exceptions for `v1.1.1`, `1.1.2` through `1.1.4`, `1.2.0` and
-  `1.2.1` are stated above and do not apply automatically elsewhere.
+  release-bound reviewed alias exceptions for `v1.1.1`, `1.1.2` through `1.1.4`, `1.2.0`, `1.2.1`
+  and `1.2.2` are stated above and do not apply automatically elsewhere.
 - Publication is sequential within the approval-gated publish job: PyPI, then npm, then GHCR. Each
   step must succeed before the next one starts. Only after those package versions resolve does the
   job publish `server.json` to the MCP Registry. A registry has no transaction that can retract an

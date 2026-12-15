@@ -26,9 +26,10 @@ The launcher has no runtime dependencies of its own, forwards arguments and envi
 
 The `v1.2.1` Python and npm artifacts, MCP Registry metadata and reviewed GitHub Release are published,
 with source-bound read-back recorded after the protected continuation completed. GHCR serves the
-`1.2.1` image for `linux/amd64` and `linux/arm64`. The checked-out `pyproject.toml` is at version
-1.2.1, but this working tree also contains unreleased changes, so a checkout installation is not
-identical to the published artifact. A historical live Equibles check confirmed one company-profile
+`1.2.1` image for `linux/amd64` and `linux/arm64`. The declared next version, `1.2.2`, is a release
+candidate rather than a claim of registry availability. A checkout installation uses that candidate's
+source and is not identical to the published `1.2.1` package. See [Releasing](Releasing) for the
+protected publication steps. A historical live Equibles check confirmed one company-profile
 request, while that account returned `PLAN_REQUIRED` for the options chain. This does not establish
 Plus or Pro coverage or publication rights. See [Releasing](Releasing) for publication run IDs and
 image digests.

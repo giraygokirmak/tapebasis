@@ -5,8 +5,33 @@ Registry availability is recorded separately where a tag was published only part
 
 ## [Unreleased]
 
+## [1.2.2] - 2026-12-15
+
+### Changed
+
+- Retired TradingView dependencies, scanners, websocket access, symbol search and data retrieval.
+  Legacy compatibility calls answer locally with `NONE`, `DISABLED`, `data: null` and no upstream
+  attempt; they never relabel another provider's data as TradingView. The 56-tool MCP surface remains.
+- Finviz, Yahoo Finance, StockAnalysis, Investing.com, Bloomberg and the separately authenticated
+  Equibles surface continue independently. Finviz provides native screening, Marketaux and CoinGecko
+  keep their explicit identities, and failures retain per-provider provenance rather than becoming
+  another provider's observation.
+- Bloomberg accepts explicit verified identities such as `AAPL:US`, while ordinary symbols are not
+  assigned an invented US listing. Quote and historical-price tools apply the same acceptance rule.
+  Retired compatibility responses distinguish TradingView's `not_attempted` status from unrequested
+  optional Equibles coverage.
+- Raised package, launcher and MCP Registry versions to `1.2.2`. For this release only, GHCR `1.2`, `1`
+  and `latest` may advance after each alias independently matches the verified `1.2.1` root digest
+  `sha256:ecf86d6ec6ab0bfbcc84a1cfc7fcde2d41065312ba4474af252bf9326a5b71e9`. Read-only checks on
+  2026-12-15 matched `1.2.1`, `1.2`, `1` and `latest` to this predecessor and found `1.2.2` absent.
+  Exact-version replacement and later-release alias exceptions remain forbidden. Actual registry
+  availability requires the protected tag publication and any npm staging approval.
+
 ### Fixed
 
+- Made test inspection of unentered terminal-page coroutines version-safe without weakening the
+  pagination assertion. Release metadata tests use the declared Python 3.10 TOML parser fallback.
+  Every supported Python version passed the full 952-test suite and both CI validation workflows.
 - Corrected the `1.2.1` partial-publication record and withdrew the unsupported claim that its npm
   stage-only secret was absent. Credential observations and log-based diagnoses are now distinct.
   Repository publication and recovery use authenticated credential-backed REST calls and repository
