@@ -204,10 +204,9 @@ def test_toml_parser_covers_the_whole_project_and_pre_311_fallback(checkout, mon
 
 
 def test_retired_data_processing_dependencies_are_not_runtime_requirements():
-    """Retained workers use their existing HTTP and standard-library clients."""
-    import tomllib
-
-    project = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]
+    """Assert retired dependencies stay absent using the supported Python TOML parser."""
+    checker = _load()
+    project = checker._project((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
     dependencies = {
         dependency.split(";", 1)[0].split(">", 1)[0].split("<", 1)[0].split("=", 1)[0]
         .strip().lower().replace("_", "-")

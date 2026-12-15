@@ -24,6 +24,13 @@ internet, and the suite is deterministic.
 That matters for a project whose whole subject is unreliable upstreams: a test that needed a live
 Finviz page would fail for reasons unrelated to the code.
 
+Before changing the test matrix or relying on a local green run, exercise every supported Python 3.10
+through 3.13 interpreter. Tests that inspect the GC for idle native coroutines must first select
+`types.CoroutineType`: Python 3.10 and 3.11 also classify generators as coroutine-like, while those
+objects have no `cr_code` or `cr_frame`. This preserves the terminal-page assertion rather than
+suppressing it. Release metadata tests use the same `tomllib`/`tomli` fallback as `check_release.py`
+so Python 3.10 parses the complete TOML without a new runtime dependency.
+
 ### Test files
 
 | File | Covers |

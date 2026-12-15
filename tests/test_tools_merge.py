@@ -1838,6 +1838,7 @@ async def test_screener_leaves_no_past_terminal_page_coroutines(
     """Early termination never allocates a later page's un-awaited coroutine."""
     import asyncio
     import gc
+    import types
 
     from tapebasis import fv_access
 
@@ -1856,8 +1857,10 @@ async def test_screener_leaves_no_past_terminal_page_coroutines(
         coroutine.cr_frame.f_locals["page"]
         for coroutine in gc.get_objects()
         if asyncio.iscoroutine(coroutine)
+        # Python 3.10 and 3.11 also recognize generators as coroutine-like.
+        # Only native coroutines expose the code and frame this assertion inspects.
+        and isinstance(coroutine, types.CoroutineType)
         and coroutine.cr_code is screen.__code__
-        and coroutine.cr_frame is not None
         and coroutine.cr_frame.f_lasti < 0
     ]
     assert unentered == []
