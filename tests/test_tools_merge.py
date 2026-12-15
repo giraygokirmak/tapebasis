@@ -647,6 +647,7 @@ async def test_bloomberg_failure_is_an_error_not_a_lost_response(
     real_paced = bb_access.limiter("BLOOMBERG")
     paced = SimpleNamespace(
         cache_get=lambda _key, _ttl: None,
+        require_open=lambda: None,
         note_rate_limited=lambda: None,
     )
     monkeypatch.setattr(bb_access, "_session", lambda: BlockedSession())

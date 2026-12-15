@@ -30,8 +30,14 @@ Returns:
 async def _family(
     family: str, dataset: str, filters: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Validate one frozen route, then fetch exactly one raw provider dataset."""
-    call = eq_catalog.compile_call(family, dataset, filters)
+    """Validate publication and frozen route before one raw provider dataset."""
+    try:
+        call = eq_catalog.compile_call(family, dataset, filters)
+    except ValueError as exc:
+        # Preserve the direct callable's actionable catalogue validation. Schema
+        # publication remains precise without flattening these errors to one
+        # generic JSON Schema message at the original function boundary.
+        raise ValueError(f"invalid grouped Equibles arguments: {exc}") from exc
     tool = f"equibles_{family}"
     try:
         payload = await eq_access.get(
@@ -163,11 +169,62 @@ for _function, _title in _TOOLS:
 del _function, _title
 
 
+def _schema(family: str) -> dict[str, Any]:
+    """Return one dataset-discriminated publication schema from the frozen catalogue."""
+    branches = []
+    for name in eq_catalog.operations(family):
+        operation = eq_catalog.CATALOG[family][name]
+        filters: dict[str, Any] = {
+            "type": "object", "properties": {}, "additionalProperties": False,
+        }
+        for key, parameter in operation["parameters"].items():
+            value = {
+                field: parameter[field]
+                for field in ("type", "description", "format", "default", "minimum", "maximum")
+                if field in parameter
+            }
+            if value.get("type") == "array":
+                value["items"] = {"type": "string"}
+            filters["properties"][key] = value
+        required = [
+            key for key, parameter in operation["parameters"].items()
+            if parameter.get("required")
+        ]
+        if required:
+            filters["required"] = required
+        branch = {
+            "type": "object",
+            "properties": {"dataset": {"const": name}, "filters": filters},
+            "required": ["dataset", *(["filters"] if required else [])],
+            "additionalProperties": False,
+        }
+        branches.append(branch)
+    for name in eq_catalog.operations(family):
+        filters = next(
+            branch["properties"]["filters"]
+            for branch in branches if branch["properties"]["dataset"]["const"] == name
+        )
+        filters["description"] = f"Documented path/query filters for {name}"
+    return {
+        "type": "object",
+        "oneOf": branches,
+        "additionalProperties": False,
+        "properties": {
+            "dataset": {"type": "string", "description": "Exact family dataset"},
+            "filters": {"type": "object"},
+        },
+    }
+
+
 def register(mcp) -> int:
-    """Attach all grouped Equibles tools with nonempty MCP documentation."""
+    """Attach grouped Equibles tools and publish their dataset-dependent schemas."""
     for function, title in _TOOLS:
         if not inspect.getdoc(function):
             raise RuntimeError(f"missing MCP documentation for {function.__name__}")
+        # Keep the original callable, fn_metadata and ordinary typed signature as
+        # FastMCP's invocation authority. ``server._list_tools`` publishes a copy
+        # with dataset-specific ``oneOf`` validation at the protocol boundary;
+        # compile_call still applies cross-field and provider-specific checks.
         mcp.add_tool(function, name=function.__name__, title=title)
     return len(_TOOLS)
 

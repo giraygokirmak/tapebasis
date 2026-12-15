@@ -209,7 +209,7 @@ honest instead of inflated:
   FX, crypto and foreign listings, so anything else resolves to *not carried* and is recorded as
   `NOT_ATTEMPTED`, never as an error;
 - its price, previous close, session range and 52-week range are the same consolidated tape Yahoo
-  serves, so agreement between those two is one tape read twice, not two witnesses;
+  serves, so agreement between those two is one tape read twice, not independent corroboration;
 - `ts` is epoch milliseconds, converted to ISO in the access layer so a print is never dated to a
   century no market trades in.
 

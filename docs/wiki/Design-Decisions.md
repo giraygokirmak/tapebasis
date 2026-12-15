@@ -24,8 +24,9 @@ thing to misread.
 
 ## 2. `ALL` is coverage, not agreement
 
-**Decision:** `ALL` is set whenever every provider that was asked produced data, including a
-partial response, and `providers_answered` names exactly which providers contributed.
+**Decision:** `ALL` is set when every provider that was asked produced data. When an attempted leg
+produces nothing but other sources answer, the state is `PARTIAL`; `providers_answered` always names
+exactly which providers contributed.
 
 **Why:** the alternative is either a lie or a combinatoric explosion of labels. If `ALL` required
 every provider in the catalogue to answer, a tool that legitimately asks only some of them (options
@@ -144,7 +145,9 @@ concurrency cap, a process-wide exponential cooldown after a `429`, and a short 
 **Why:** retrying harder is the wrong reaction to a rate limit; it deepens the block. Pacing and a
 shared pause are what actually recover. A process-wide cooldown means one blocked request protects
 every later caller instead of each discovering the block separately, and the TTL cache absorbs the
-duplicate questions an agent naturally asks in one turn.
+duplicate questions an agent naturally asks in one turn. Bloomberg is the bounded-latency exception:
+its limiter rejects promptly with `UPSTREAM_RATE_LIMIT` during shared cooldown rather than holding
+another caller until it expires. Its separate failure circuit adds the 60-second `open` interval.
 
 **Consequence:** Yahoo is paced slowest (one at a time, 1 s apart) because it starts answering `429`
 after a short burst. TradingView's chart websocket signals a block as `invalid symbol` or
@@ -454,8 +457,18 @@ last in `DEFAULT_ORDER` so a delayed page can never win a tie against a live pri
 
 **Cost control.** Its page path is paced at 10 s per request, so `stock_quote` bounds the leg with
 `TAPEBASIS_BLOOMBERG_QUOTE_DEADLINE` (a stated `TIMEOUT` instead of a held response, with the other
-readings still going out) and `stock_prices` asks it about at most
-`TAPEBASIS_BLOOMBERG_BATCH_MAX` tickers per call, naming the rest in `warnings`.
+readings still going out), direct tools have `TAPEBASIS_BLOOMBERG_DEADLINE_SECONDS`, and
+`stock_prices` asks it about at most `TAPEBASIS_BLOOMBERG_BATCH_MAX` tickers per call, naming the rest
+in `warnings`.
+
+**Bounded failure circuit, not permanent disablement.** Two consecutive real upstream failures open a
+60-second process-local circuit. Existing cached quotes remain usable, but new transport waits do not
+pile up behind a known failure. After expiry, `half_open` describes one controlled recovery probe;
+only a validated payload counts as success and closes it. Malformed HTTP 200, HTTP 403/429/5xx and
+rate-limit exhaustion are real failures. A caller cancelling its own wait is not a second provider
+failure. The limiter checks the gate again after queuing, so a circuit opened by another request cannot
+be bypassed by already-waiting callers. `TIMEOUT` remains the server's overall deadline,
+`UPSTREAM_TIMEOUT` the connection-wait refusal and `UPSTREAM_RATE_LIMIT` a cooling-down limiter.
 
 **Access constraint:** bloomberg.com gates plain HTTP clients on the TLS fingerprint. `httpx` gets a
 403 robot page with any headers; `curl_cffi` with a specific impersonation version gets 200. Only the
@@ -640,7 +653,7 @@ reading was placed in `data`), `supplied` (every provider that returned a readin
 
 **Why.** `data` holds exactly one value per field, chosen as the freshest print. The old
 `{"price": "ALL"}` spelling described *coverage* in the slot that names *origin*, so a reader saw
-four providers and one number and concluded the number was a joint product of the four. It is one
+several providers and one number and concluded the number was their joint product. It is one
 provider's print, cross-checked against the others; that is a different fact, and the contract now
 says both instead of fusing them.
 
@@ -649,9 +662,9 @@ never judged, so a cross-checked field that failed comparison (`false`) can no l
 for one nobody compared (`null`).
 
 **Why `supplied` and `compared` are separate, later.** Filling `compared` from the supplied set was
-the same collapse one level down: five providers can have a price while only three of the ten pairs
-are comparable, and then `agreement: true` read as "all five agreed" when two were never judged. See
-[#44](#44-coverage-is-partial-when-a-leg-was-asked-and-produced-nothing).
+the same collapse one level down: multiple providers can have a price while only some pairs are
+comparable, and then `agreement: true` reads as universal agreement when some providers were never
+judged. See [#44](#44-coverage-is-partial-when-a-leg-was-asked-and-produced-nothing).
 
 **What did not change.** `data_provider` and `verification` still describe the call: `ALL` means
 every provider asked answered, full stop. `comparisons[].values` still holds every provider's raw
@@ -873,11 +886,10 @@ leg is missing, and `errors` names it. `providers_answered` remains the precise 
 (`match is not None`). `compared` is never wider than `supplied`.
 
 **Why:** filling `compared` from the supplied set reintroduced the original collapse one level down.
-Five providers can supply a price while only some of the pairs are comparable; the rest were excluded
+Multiple providers can supply a price while only some of the pairs are comparable; the rest were excluded
 for a reason (different session, declared feed delay, no print time, no shared definition). Reporting
 `agreement: true` against the supplied set therefore claimed agreement for providers that were never
-judged. The measured shape: a `technical_analysis` price row with five suppliers, ten pairs, three
-comparable.
+judged. The measured `technical_analysis` price row had several suppliers but few comparable pairs.
 
 **A field a tool does not compare has an empty `compared`.** `stock_prices` compares `price` and
 `change_percent` only; `previous_close` and `volume` are served from the freshest provider that has
@@ -1720,6 +1732,47 @@ licensed provider's absence cost nothing and its presence prove itself field by 
 and null-versus-zero behavior is tested hermetically in `test_equibles_integration.py`. The two
 explicit live checks described above did not exercise these shared comparisons, prove paid options
 coverage or establish publication rights.
+
+## Attempt-scoped health is not the global monitor verdict
+
+**Decision:** every ordinary response scopes `health_warn` and `degraded` to `Pair.asked`, the
+providers that were actually attempted. An empty internal health scope is empty, never a wildcard
+for `ALL`. Bloomberg's open transport circuit adds response-local degraded state only for responses
+that attempted Bloomberg. The explicit `tapebasis_health` report remains the global view.
+
+**Why:** an unrelated upstream failure is useful operator telemetry but cannot truthfully mark an
+unaffected response as degraded. Replacing coverage-derived responded-provider scopes with a global
+verdict creates the opposite error. Coverage, provider health and agreement remain independent.
+
+---
+
+## Frozen Equibles data also owns the published schema
+
+**Decision:** every grouped Equibles tool publishes dataset-discriminated `oneOf` branches generated
+from its frozen route catalogue, including exact allowed filters, required filters and declared
+bounds. The ordinary `dataset` and `filters` callable remains unchanged. Real MCP `tools/call`
+validation and direct invocation both use the same frozen authority before transport.
+
+**Why:** publication and invocation diverge when one strips the typed arguments or generates a
+second dataset list. Publishing copied low-level tool models preserves FastMCP's registered
+function metadata and callable argument binding. Validation makes the route catalog discoverable
+without allowing an arbitrary URL, implicit pagination, route fallback or symbol substitution.
+
+---
+
+## Explicit earnings pages preserve the default view
+
+**Decision:** `stock_earnings` keeps its legacy visible defaults independently of the new pagination
+arguments: up to 12 quarterly rows and 200 revisions, plus annual and reaction tables. An explicit
+`sections` list pages the complete selected source tables in their existing chronological order.
+`table_pages` reports source and returned counts, and `latest_quarter` remains a pre-page summary.
+`fundamental_series` is opt-in and never introduced by table selection.
+
+**Why:** changing a default 50-row page into a silent new cap would have truncated existing clients
+rather than solving large explicit responses. Preserving source order and metadata makes a selected
+history traversable without pretending that Equibles estimates or comparison populations changed.
+
+---
 
 ## Related
 

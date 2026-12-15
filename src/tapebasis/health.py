@@ -927,11 +927,13 @@ class HealthMonitor:
         ]
 
     def warnings_for(self, providers: Iterable[str]) -> list[str]:
+        """Return drift warnings for explicitly named providers or ``ALL`` only."""
         self.ensure_started()
         wanted = {str(p).upper() for p in providers}
         # ``ALL`` in a scoped call means "every provider this response touched";
         # it must not silently widen to providers that were not asked.
-        wildcard = not wanted or "ALL" in wanted
+        # An empty scope is deliberately empty; global reports name ``ALL``.
+        wildcard = "ALL" in wanted
         return [
             f"{issue['provider']} health {issue['status']} on {issue['probe']}: {issue['message']}"
             for issue in self.issues()
@@ -958,11 +960,23 @@ class HealthMonitor:
             # cooling down is still serving slowly, and an agent needs to know
             # that before it retries.
             "rate_limits": limiters,
+            # Bloomberg has no safe HTTP health probe. Its real request circuit
+            # supplements, never becomes, global cross-provider degradation.
+            "bloomberg_circuit": _provider_circuit("BLOOMBERG"),
             "last_run_epoch": self._last_run or None,
             "state_path": state_path(),
             "interval_seconds": self.interval,
             "monitor_running": self._task is not None and not self._task.done(),
         }
+
+
+def _provider_circuit(provider: str) -> dict[str, Any] | None:
+    """Return a request-observed circuit without importing optional providers globally."""
+    if provider == "BLOOMBERG":
+        from .bb_access import breaker_state
+
+        return breaker_state()
+    return None
 
 
 #: Process-wide monitor. ``server.py`` starts it; tools read from it.

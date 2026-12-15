@@ -158,7 +158,7 @@ async def stock_ownership(symbol: str, limit: int = 40) -> dict[str, Any]:
         eq_payload = None
         errors.append({
             "provider": EQUIBLES,
-            "code": error_code(exc),
+            "code": "NO_DATA" if isinstance(exc, NoDataError) else error_code(exc),
             "message": getattr(exc, "message", None) or str(exc),
             "dataset": "short_interest_consensus",
         })

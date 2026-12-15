@@ -22,9 +22,10 @@ Symptom → cause → fix.
 A single-source response is **not** a failure. The data is served and labelled; the notice says it is
 not corroborated. `BLOOMBERG` here means only Bloomberg answered (the `bloomberg_*` tools ask that one
 provider), not that Bloomberg is excluded from `ALL`: in `stock_quote` / `stock_prices` it is a full
-leg, and its failures appear as ordinary `errors` entries. A `TIMEOUT` from that leg is the 15-minute
-delay plus 10 s pacing hitting `TAPEBASIS_BLOOMBERG_QUOTE_DEADLINE`; the other readings are still
-valid; the Bloomberg sections below cover the rest. `SA` behaves the same way: it is a leg, so its
+leg, and its failures appear as ordinary `errors` entries. A `TIMEOUT` from that leg is the overall
+`TAPEBASIS_BLOOMBERG_QUOTE_DEADLINE` expiring, potentially while queued for the paced page path; its
+15-minute declared exchange delay is separate. The other readings are still valid, and the Bloomberg
+sections below cover the rest. `SA` behaves the same way: it is a leg, so its
 failure is an ordinary error, while an instrument it does not carry is `NOT_ATTEMPTED`, not a failure.
 
 **Also check `providers_answered`.** `ALL` means every provider that was asked answered, which can be
@@ -43,7 +44,9 @@ independently labelled stories in its `news` block.
    `news.shortfall_reason` and are not required to synthesize an error.
 2. Run `tapebasis_health(refresh=True)`.
 3. Most common root cause is a lost network path or DNS, not the code.
-4. For an unknown symbol: `NO_DATA` from every provider is correct behaviour, not an outage.
+4. For a `stock_quote` symbol no supported resolver verifies, `INVALID_TICKER` is the early response
+   and no Bloomberg URL is guessed. A verified instrument whose provider has no current observation
+   instead returns provider-labelled `NO_DATA`. Neither is necessarily an outage.
 
 Never invent the primary value when `data_provider` is `NONE`; use only independently present and
 labelled news stories, with their coverage stated.
@@ -193,13 +196,13 @@ reading for that field, `agreement` the cross-check result.
 
 ---
 
-## `fields.price.source` is one provider even though four answered
+## `fields.price.source` is one provider even though multiple providers answered
 
 **Expected, and deliberate.** `data.price` holds one value: the reading chosen as the freshest
-print. Four providers supplied a price, they were compared, one won. A field descriptor that said
-"ALL" there would read as if the number were a joint product of the four providers when it is one
-provider's print. `compared` names the four; `comparisons[].values` holds every reading if you need
-the others.
+print. Multiple providers supplied a price, they were compared, one won. A field descriptor that said
+"ALL" there would read as if the number were their joint product when it is one
+provider's print. `compared` names the providers actually judged; `comparisons[].values` holds every
+reading if you need the others.
 
 ---
 

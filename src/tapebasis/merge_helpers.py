@@ -7,12 +7,26 @@ unit-testable without any network access.
 """
 from __future__ import annotations
 
+import re
 from typing import Any
 
 from .symbols import canonical_index
 from .utils import lead_float, to_float
 
 # ── Quote ────────────────────────────────────────────────────────────────────
+
+
+def _finviz_percent(value: Any) -> float | None:
+    """Return the numeric percentage from a Finviz distance or yield cell."""
+    if not isinstance(value, str):
+        return to_float(value)
+    matched = re.search(r"\((-?[0-9][0-9,]*(?:\.[0-9]+)?)%\)", value)
+    return to_float(matched.group(1)) if matched else to_float(value)
+
+
+def fv_dividend_yield_percent(value: Any) -> float | None:
+    """Return the numeric trailing yield from Finviz's annotated distribution cell."""
+    return _finviz_percent(value)
 
 
 def _fv_quote_snapshot(payload: dict[str, Any]) -> dict[str, Any]:
@@ -36,7 +50,11 @@ def fv_quote_fields(payload: dict[str, Any]) -> dict[str, Any]:
         "ps_ratio": snapshot.get("P/S"),
         "pb_ratio": snapshot.get("P/B"),
         "eps_ttm": snapshot.get("EPS (ttm)"),
-        "dividend_yield": snapshot.get("Dividend TTM"),
+        # Finviz publishes this as the cash distribution followed by the
+        # trailing yield, for example "0.76 (0.60%)". Keep the numeric percent
+        # separate from the distribution instead of labelling both a yield.
+        "dividend_yield": _finviz_percent(snapshot.get("Dividend TTM")),
+        "dividend_ttm": lead_float(snapshot.get("Dividend TTM")),
         "beta": snapshot.get("Beta"),
         "rsi_14": snapshot.get("RSI (14)"),
         "atr_14": lead_float(snapshot.get("ATR (14)")),
@@ -46,9 +64,12 @@ def fv_quote_fields(payload: dict[str, Any]) -> dict[str, Any]:
         "shares_float": snapshot.get("Shs Float"),
         "short_float": snapshot.get("Short Float"),
         "price_target_average": snapshot.get("Target Price"),
-        "sma20": snapshot.get("SMA20"),
-        "sma50": snapshot.get("SMA50"),
-        "sma200": snapshot.get("SMA200"),
+        "sma20": _finviz_percent(snapshot.get("SMA20")),
+        "sma50": _finviz_percent(snapshot.get("SMA50")),
+        "sma200": _finviz_percent(snapshot.get("SMA200")),
+        "sma20_pct_from": _finviz_percent(snapshot.get("SMA20")),
+        "sma50_pct_from": _finviz_percent(snapshot.get("SMA50")),
+        "sma200_pct_from": _finviz_percent(snapshot.get("SMA200")),
         # Without the leading numeric coercion these stay annotated strings
         # ("351.73 -5.64%") and can never be compared with the other provider.
         "week_52_high": lead_float(snapshot.get("52W High")),
@@ -443,5 +464,9 @@ def fv_earnings_fields(payload: dict[str, Any]) -> dict[str, Any]:
         "annual": payload.get("annual") or [],
         "revisions": payload.get("revisions") or [],
         "price_reactions": payload.get("price_reactions") or [],
-        "counts": payload.get("counts") or {},
+        "fundamental_series": payload.get("fundamental_series"),
+        "counts": {
+            "reactions": len(payload.get("price_reactions") or []),
+            **(payload.get("counts") or {}),
+        },
     }

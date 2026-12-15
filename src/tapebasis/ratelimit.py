@@ -128,16 +128,28 @@ class ProviderLimiter:
         if self._block_streak == 0:
             self._cooldown_until = 0.0
 
+    def require_open(self) -> None:
+        """Return immediately or reject Bloomberg calls while its queue cools down."""
+        if self.provider == "BLOOMBERG":
+            remaining = self._cooldown_until - time.monotonic()
+            if remaining > 0:
+                raise RateLimitError(self.provider, remaining)
+
     async def wait_turn(self) -> None:
-        """Block until this provider may be called again."""
-        pause = self._cooldown_until - time.monotonic()
-        if pause > 0:
-            await asyncio.sleep(pause)
+        """Wait for cooldown and pacing, rechecking blocks announced in the queue."""
         async with self._interval_lock:
-            gap = time.monotonic() - self._last_call
-            if gap < self.min_interval:
-                await asyncio.sleep(self.min_interval - gap)
-            self._last_call = time.monotonic()
+            while True:
+                pause = self._cooldown_until - time.monotonic()
+                if pause > 0:
+                    self.require_open()
+                    await asyncio.sleep(pause)
+                    continue
+                gap = time.monotonic() - self._last_call
+                if gap < self.min_interval:
+                    await asyncio.sleep(self.min_interval - gap)
+                    continue
+                self._last_call = time.monotonic()
+                return
 
     # ── cache ───────────────────────────────────────────────────────────────
     def cache_get(self, key: str, ttl: float) -> Any | None:

@@ -58,6 +58,7 @@ quote API, Bloomberg quote pages) passes through a per-provider limiter ([`ratel
 | `TAPEBASIS_BLOOMBERG_IMPERSONATE` | `chrome124` | Browser fingerprint `curl_cffi` presents; `chrome` and `chrome131` are refused |
 | `TAPEBASIS_BLOOMBERG_TIMEOUT` | `30` | bloomberg.com HTTP timeout (s) |
 | `TAPEBASIS_BLOOMBERG_CACHE_TTL` | `60` | Bloomberg page cache lifetime (s) |
+| `TAPEBASIS_BLOOMBERG_DEADLINE_SECONDS` | `12.0` | Overall deadline for direct `bloomberg_quote` and `bloomberg_markets`, recorded as `TIMEOUT` |
 | `TAPEBASIS_BLOOMBERG_QUOTE_DEADLINE` | `12.0` | Longest `stock_quote` waits for its Bloomberg leg before recording a `TIMEOUT` |
 | `TAPEBASIS_BLOOMBERG_BATCH_MAX` | `4` | Tickers per `stock_prices` call asked of Bloomberg |
 | `TAPEBASIS_BLOOMBERG_BATCH_BUDGET` | `12.0` | Total seconds one `stock_prices` call may spend inside the Bloomberg leg; the rest is reported, not waited out |
@@ -68,6 +69,13 @@ Some behaviours are not configurable, because they are safety properties rather 
   error`), the provider is paused for the whole process: 5 s, doubling to a 120 s ceiling, with
   jitter, decaying on success. One blocked request protects every later caller instead of each one
   rediscovering the block.
+- **A bounded Bloomberg circuit.** Two successive real upstream failures pause new work for 60 seconds;
+  the provider is never permanently disabled. Cached quotes remain available. Expiry exposes
+  `half_open` and admits one controlled transport probe: a validated success closes the circuit,
+  another real failure reopens it. An HTTP 200 with malformed provider data is a failure, not a
+  success. Caller cancellation does not increment the upstream failure streak, and unrelated provider
+  pacing keeps its existing behavior. Failure and cooldown thresholds are fixed, not public tuning
+  knobs.
 - **A short TTL cache**, so a quote asked twice in one agent turn does not reach the network twice.
   Every provider has one: TradingView 15 s (scanner) and 120 s (chart), Finviz 30 s, Yahoo 15 s,
   StockAnalysis 20 s, Investing 20 s for quote pages and 600 s for native search, Bloomberg 60 s.
@@ -92,7 +100,7 @@ Because that pace is slow, the quote tools bound the cost instead of hiding it:
 `TAPEBASIS_BLOOMBERG_QUOTE_DEADLINE` turns a queued or blocked leg into a stated `TIMEOUT` while the
 other readings still go out, `TAPEBASIS_BLOOMBERG_BATCH_MAX` caps how many tickers one
 `stock_prices` call asks Bloomberg about, and `TAPEBASIS_BLOOMBERG_BATCH_BUDGET` stops the leg once
-the time is spent: four tickers at 10 s pacing used to hold a batch open for 30.5 s. Tickers the
+the time is spent: a batch used to wait through multiple pacing intervals. Tickers the
 budget cut off are named in `warnings`, so they never look like instruments Bloomberg does not carry.
 
 StockAnalysis sits in the middle (`0.5 s`, two at a time): it fronts its API with Cloudflare and
@@ -254,6 +262,7 @@ TAPEBASIS_SA_MAX_INFLIGHT=2
 TAPEBASIS_SA_CACHE_TTL=20
 TAPEBASIS_BLOOMBERG_MIN_INTERVAL=10.0
 TAPEBASIS_BLOOMBERG_MAX_INFLIGHT=1
+TAPEBASIS_BLOOMBERG_DEADLINE_SECONDS=12.0
 TAPEBASIS_BLOOMBERG_QUOTE_DEADLINE=12.0
 TAPEBASIS_BLOOMBERG_BATCH_MAX=4
 TAPEBASIS_BLOOMBERG_BATCH_BUDGET=12.0

@@ -201,7 +201,7 @@ stock_quote("XAUUSD")
 }
 ```
 
-Gold is a good demonstration of the rules: three providers do not carry spot gold, and `errors` stays
+Gold is a good demonstration of the rules: some providers do not carry spot gold, and `errors` stays
 empty because none of them *failed*. Yahoo's note refuses to substitute a futures contract for a spot
 pair: a different instrument at a different price is not the same quote. The two that do carry it,
 TradingView and Bloomberg, are `ALL` with both readings in `comparisons`. If Bloomberg's page is

@@ -170,6 +170,40 @@ def _register_all() -> dict[str, int]:
 TOOL_COUNTS = _register_all()
 
 
+async def _list_tools() -> list[dict[str, Any]]:
+    """Return low-level tools with precise Equibles schemas on copied models only."""
+    from mcp.types import Tool as MCPTool
+    from . import tools_equibles_families
+
+    published: list[dict[str, Any]] = []
+    for tool in mcp._tool_manager.list_tools():  # noqa: SLF001 - installed v1 API
+        name = tool.name
+        if name in tools_equibles_families.__all__[1:]:
+            family = name.removeprefix("equibles_")
+            # The protocol validates this inputSchema against the exact public
+            # contract before calling FastMCP. Copy only the internal tool model;
+            # its registered fn and fn_metadata must retain callable validation.
+            tool = tool.model_copy(update={
+                "parameters": tools_equibles_families._schema(family),
+            })
+        published.append(MCPTool(
+            name=tool.name,
+            title=tool.title,
+            description=tool.description,
+            inputSchema=tool.parameters,
+            outputSchema=tool.output_schema,
+            annotations=tool.annotations,
+            icons=tool.icons,
+            _meta=tool.meta,
+        ))
+    return published
+
+
+# Installed FastMCP v1 maps the synchronously returned internal Tool list here.
+# Re-register only publication. Invocation still resolves the original callable.
+mcp._mcp_server.list_tools()(_list_tools)  # noqa: SLF001
+
+
 @mcp.resource("tapebasis://providers")
 def providers_resource() -> str:
     """Explain what each data_provider value means for a caller."""

@@ -42,9 +42,17 @@ verified page. `market_cap` has an Investing getter too, but multiple market-cap
 `not_comparable` because providers can use different share-count bases and as-of dates. Their raw values
 remain provider-labelled rather than being declared in conflict.
 
-Symbol resolution only decides who can be asked. Once a symbol resolves, an empty provider response
-remains a visible `NO_DATA` error; it is not reclassified as `NOT_ATTEMPTED` merely because the
-symbol is absent from that provider's payload.
+Symbol resolution only decides who can be asked. Once a provider verifies the symbol, an empty
+provider response remains a visible `NO_DATA` error; it is not reclassified as `NOT_ATTEMPTED` merely
+because the symbol is absent from that provider's payload. If no resolver supplies verified identity,
+the call returns `INVALID_TICKER` before constructing a Bloomberg URL. A syntactic normalization is
+not identity proof, and a failed or rate-limited search remains its typed provider error rather than
+becoming a false invalid-ticker verdict.
+
+Finviz SMA fields are percentage distances from the respective moving average, not moving-average
+prices: `sma20_pct_from`, `sma50_pct_from` and `sma200_pct_from` are explicit numeric percentages, with
+numeric `sma20`/`sma50`/`sma200` aliases retained for compatibility. `dividend_yield` is a numeric
+percent, and `dividend_ttm` separately retains the cash distribution.
 
 #### `analyst_targets` (provider-labelled metadata of `stock_quote`)
 
@@ -192,7 +200,8 @@ extended-hours block rides along as `stockanalysis_extended_hours`.
 
 ### `stock_prices`
 
-Bulk quotes for a ticker list.
+Bulk quotes for a ticker list. `tickers` accepts either a comma-separated string or an array of
+symbol strings.
 
 Each row carries its own `data_provider`, `providers_answered` and an `agrees` verdict, one ticker can
 be `ALL` while another is single-source or `NONE` in the same response. `agrees` is `true` only when
@@ -239,10 +248,15 @@ provider that supplied a reading. The rest name the one provider whose value was
 freshest-print-first: an uncontested field comes from whichever provider has it and can date its
 print, with the documented order breaking a tie on the same instant. A provider with no usable print
 time cannot outrank one that has it. `price_source` remains as the row-level shorthand for the
-provider the compared values were taken from.
+provider the compared values were taken from. `field_comparison_notes` maps each affected
+price/change field to `not_compared`, its suppliers left outside comparison, and `reason`, the
+relevant timestamp or field-scope reason. A supplier not appearing in `compared` therefore has a
+local explanation.
 
 Bloomberg is asked about at most four tickers per call (`TAPEBASIS_BLOOMBERG_BATCH_MAX`), because its
-page path is paced at 10 s per request. The rest are listed in `warnings` and are not counted as
+page path is paced at 10 s per request. Its total `TAPEBASIS_BLOOMBERG_BATCH_BUDGET` defaults to 12
+seconds; an attempted ticker whose remaining budget or per-ticker deadline expires records `TIMEOUT`.
+The rest are listed in `warnings` and are not counted as
 Bloomberg-answered for those rows: coverage stays truthful per row. StockAnalysis is asked about every
 ticker: its pacing absorbs a short list, so it needs no cap, and a symbol it does not carry is
 recorded as `NOT_ATTEMPTED` for that row. Investing is asked for every exact native equity or ETF
@@ -302,7 +316,9 @@ close, change, change percent) is filled from providers whose print belongs to t
 date, so a row is always one observation: a provider from another session never lends a number. When
 the winning provider's session has no previous close to report, the field is `null` rather than
 borrowed from the other session, which is the behaviour that stopped a level and its previous close
-contradicting each other on the page.
+contradicting each other on the page. `agree` is the level comparison's `match` value, including null
+when no pair can be judged. A single-provider variant's `comparison_note` states that no comparison
+pair was available instead of implying agreement.
 
 ### `stock_news`
 
@@ -311,8 +327,10 @@ provider. The optional `limit` is clamped to 1 through 50; it is a cap on real s
 to fill.
 
 Finviz supplies price reactions around each item; Yahoo supplies its own search feed. The TradingView
-leg is the provider's licensed Marketaux feed and needs `MARKETAUX_API_TOKEN`. The other feeds still
-contribute when that licensed leg cannot answer. StockAnalysis and Bloomberg have no symbol-news
+leg is the provider's licensed Marketaux feed and needs `MARKETAUX_API_TOKEN`. Without it, errors
+attribute `NOT_CONFIGURED` to `MARKETAUX`; no other provider absorbs that identity. The other feeds
+still contribute when that licensed leg cannot answer. An unidentifiable symbol adds `INVALID_TICKER`
+to the top-level `errors` as well as the news block, distinct from an identified symbol with no news. StockAnalysis and Bloomberg have no symbol-news
 adapter, so they are not asked and are not credited. Investing.com has no symbol-news adapter either. Top-level news coverage counts feeds with at
 least one valid story; `provider_calls` separately audits successful but empty upstream calls.
 
@@ -375,6 +393,19 @@ eps_estimate_contributors`. Only numeric `dimAnalystCount` supplies a count; the
 string is never parsed and a missing count is null rather than zero. These are neither rating
 analysts nor price-target estimators. Without the key, no Equibles request is made and the earnings
 envelope's providers and coverage are unchanged.
+
+The optional `sections`, `page` and `page_size` arguments page selected existing Finviz tables rather
+than fetching or substituting another history. With no `sections`, the legacy default is unchanged:
+12 quarterly rows and up to 200 revisions are visible, with annual and reaction tables retained;
+`page_size` does not silently cut this default to 50. An explicit table selection opens its full source
+history for one-based positive `page` and bounded positive `page_size`. `table_pages` records each
+selected table's `page`, `page_size`, `source_total`, `returned`, `has_more`,
+`default_cap_applied` and `upstream_full_count`; top-level `sections` records the actual selection.
+`data.quarterly`, `annual`, `revisions` and `price_reactions` hold the selected slices, while
+`latest_quarter` remains the pre-page summary.
+`fundamental_series` remains opt-in and is not included merely because a table section was selected.
+Bad page arguments or sections return `INVALID_ARGUMENT`. These arguments do not change Equibles's
+estimate selection or comparison population.
 
 ### `stock_extended_hours`
 
@@ -455,6 +486,13 @@ Full indicator stack from TradingView (RSI, MACD, EMAs, Bollinger, ATR, ADX, str
 The request uses the resolved TradingView symbol and venue, including an `EXCHANGE:TICKER`
 resolution; the caller's default exchange cannot route a resolved ticker to the wrong venue. If a
 resolved symbol has no venue and no exchange prefix, the `exchange` argument remains the fallback.
+The scanner request includes `EMA9`, and a supplied value appears as `analysis.ema9`; an absent
+upstream value stays unavailable rather than becoming a derived price. A failed or empty TradingView
+analysis cannot be presented as successful analysis merely because a price leg answered. Independent
+quote legs may remain in `finviz_snapshot` and `yahoo_quote`, but `analysis` is null and
+`analysis_available` is false. Empty analysis is `NO_DATA`, a non-object response is `SCHEMA_DRIFT`,
+and an ambiguous chart refusal is `UPSTREAM_RATE_LIMIT`, not a false invalid-ticker claim. Provider
+exceptions retain their typed details instead of collapsing into an unexplained empty dictionary.
 Finviz's snapshot and Yahoo's chart API independently confirm four headline readings in `cross_check`:
 price (0.5 %), RSI(14) (12 %), ATR(14) (10 %), volume (2 %).
 
@@ -471,7 +509,10 @@ presented as a disagreement.
 ### `stock_backtest`
 
 A single strategy, run **twice**, once on TradingView's chart-websocket OHLCV, once on Yahoo's chart
-OHLCV, then compared. Finviz is not asked: it has no history endpoint.
+OHLCV, then compared. Finviz is not asked: it has no history endpoint. TradingView's chart interval
+`1M` remains the monthly candle; interval aliases preserve case where it changes meaning. The `period`
+argument accepts `1mo`, `3mo`, `6mo`, `1y` and `2y`, with `1m`, `3m` and `6m` month aliases. Unknown
+periods, including `5y`, return `INVALID_ARGUMENT` rather than substituting another window.
 
 Compared: total return (1 %), win rate (2 %), trade count (exact), max drawdown (2 %), Sharpe (5 %),
 buy-and-hold return (1 %). Identical candles produce identical metrics; a divergence means the two
@@ -609,6 +650,9 @@ Served, labelled `TRADINGVIEW`, explicitly single-source, no other provider has 
 | `bitcoin_market_pulse` | Bitcoin trend and volatility pulse | Composite of the crypto scans above |
 | `egx_market_overview` | Egyptian Exchange overview | No EGX coverage elsewhere |
 
+`crypto_multi_timeframe` takes a traded pair with its quote asset, such as `BTCUSDT` or `ETHUSDT`,
+not a bare coin name. Its aliases, exchange bounds and cached upstream requests are unchanged.
+
 Note that crypto and futures *quotes* are multi-source, `stock_quote("BTCUSD")` asks TradingView and
 Yahoo. It is the scan/analysis endpoints that are TradingView-only.
 
@@ -688,6 +732,16 @@ FX. The yield curve is the capability no other provider here publishes. There is
 print time on the board, so the response says so and no reading is aged or ordered. Treat every level
 as a snapshot, not a live tape.
 
+Both direct calls have a separate overall `TAPEBASIS_BLOOMBERG_DEADLINE_SECONDS`, default 12 seconds.
+A caller deadline is `TIMEOUT`, distinct from `UPSTREAM_TIMEOUT` for a connection-wait refusal and
+`UPSTREAM_RATE_LIMIT` for a cooling-down limiter. Two real upstream failures in succession open a
+60-second process-local Bloomberg circuit instead of repeatedly waiting out every request. Cached
+quotes remain usable and the provider is not disabled. Circuit state is `closed`, `open`, or
+`half_open` during the controlled post-cooldown attempt; only one recovery transport probe is allowed,
+success closes it and another real failure reopens it. Cancellation by the caller is not a second
+upstream failure. Direct success and failure envelopes expose `bloomberg_circuit` context and a scoped
+`degraded` flag.
+
 ---
 
 ## Equibles-only (20)
@@ -735,7 +789,11 @@ documented path and query names. There is no arbitrary URL parameter, runtime sc
 automatic pagination or fallback to another provider. `tapebasis_tool_map` includes the frozen map;
 [Equibles Datasets](Equibles-Datasets) lists all 188 selected JSON GET routes, exact dataset names,
 path/query filters, types, required flags and official parameter descriptions. Unknown or unsafe
-values are rejected before transport. Non-US listings use `MIC:TICKER` only where the route documents
+values are rejected before transport. Published MCP `inputSchema` uses `oneOf` variants per dataset
+to expose supported filters, required filters and bounds. This publication does not remove the normal
+`dataset`/`filters` callable arguments: real `tools/call` applies the same frozen validation before a
+handler or transport runs, including unknown datasets and missing required filters. Non-US listings
+use `MIC:TICKER` only where the route documents
 it. Account-owned portfolios, organizations, custom data, web-feed trackers and binary/CSV output
 are excluded. Institution-copy backtests and direct two-institution portfolio comparison remain
 outside this REST surface.

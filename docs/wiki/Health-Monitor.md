@@ -136,7 +136,7 @@ docker compose exec tapebasis rm /home/mcpuser/.tapebasis/state/health_state.jso
 
 ## How drift reaches a normal tool call
 
-Drift is surfaced, never swallowed. Every tool response gets:
+Drift is surfaced, never swallowed. A response that attempted an affected provider gets:
 
 - a `warnings` entry naming the affected upstream
 - `degraded: true`
@@ -151,8 +151,11 @@ Drift is surfaced, never swallowed. Every tool response gets:
 }
 ```
 
-`degraded` is scoped to the providers **this call actually used**. A Finviz-only tool does not go
-degraded because TradingView drifted. A response that reached `ALL` can still be `degraded: true`:
+`degraded` is scoped to the providers **this call actually attempted**. A Finviz-only tool does not go
+degraded because TradingView drifted. An empty internal health scope does not mean the global `ALL`
+state. Marketaux configuration or transport failures remain structured request errors, not synthetic
+TradingView monitor findings. Bloomberg has no network probe, but its open failure circuit marks only
+calls that attempted Bloomberg as degraded. A response that reached `ALL` can still be `degraded: true`:
 coverage and upstream health are separate facts, and both are reported.
 
 ## Timing
@@ -185,6 +188,10 @@ Returns per-probe status, message, fingerprint, and whether the result matches t
                  "EQUIBLES": "NOT_CONFIGURED" },
   "degraded": false,
   "issues": [ ... ],
+  "bloomberg_circuit": {
+    "circuit": "closed", "consecutive_failures": 0, "cooldown_remaining_s": 0.0,
+    "failure_threshold": 2, "cooldown_s": 60.0
+  },
   "rate_limits": {
     "TRADINGVIEW": { "min_interval_s": 0.5, "max_inflight": 2, "cooling_down_s": 0.0,
                      "block_streak": 0, "cached_entries": 12 },
@@ -207,10 +214,15 @@ Returns per-probe status, message, fingerprint, and whether the result matches t
 }
 ```
 
-`BLOOMBERG` appears under `rate_limits` but not under `providers`: it is paced like any other
-upstream, and it is not probed. A positive `cooling_down_s` there means the bot wall answered 403 and
-the provider paused itself, which explains both a `bloomberg_*` response that came back `NONE` with
-`UPSTREAM_BLOCKED` and a `TIMEOUT` error on the Bloomberg leg of `stock_quote`.
+`BLOOMBERG` appears under `rate_limits` but not under `providers`: it is paced like the other
+upstreams, and it is not probed. `bloomberg_circuit` separately exposes `closed`, `open` and
+`half_open`, its real upstream failure streak, threshold and retry delay. `open` is a 60-second
+bounded pause after consecutive real failures, including validated transport and parsing failures;
+`half_open` permits one recovery probe after expiry. Only a valid, parseable quote HTML body closes
+it, while another real upstream failure reopens it. A malformed HTTP 200 is a failure. Missing
+instrument data (`NO_DATA`) neither adds an upstream failure nor proves recovery and closes the
+circuit. It never permanently disables Bloomberg. Caller cancellation is not counted as a second
+failure. This is different from ordinary pacing cooldown, although both can be visible at once.
 
 `EQUIBLES` appears under `providers` as well as `rate_limits`, but its provider entry describes local
 configuration rather than upstream accessibility. The quota example means a real earlier tool call
@@ -233,7 +245,7 @@ particular request rate-limited". Those are separate diagnostics:
 | A provider silently stopped contributing | `errors` (codes) + `rate_limits` (`cooling_down_s`) |
 | A provider answers but fields are missing | probe `DRIFT` for that provider |
 | Everything is `NONE` | DNS/network first, then `tapebasis_health(refresh=True)` |
-| `bloomberg_*` returns `NONE` / `UPSTREAM_BLOCKED` | there is no probe: check the next `bloomberg_*` call, and `rate_limits.BLOOMBERG.cooling_down_s` |
+| `bloomberg_*` returns `NONE` / `UPSTREAM_BLOCKED` / `UPSTREAM_RATE_LIMIT` | there is no probe: inspect `bloomberg_circuit`, `rate_limits.BLOOMBERG.cooling_down_s` and the typed request error |
 
 ## Probes are paced like every other request
 

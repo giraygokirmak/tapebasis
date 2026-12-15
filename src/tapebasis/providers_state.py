@@ -222,6 +222,7 @@ class ProviderError(Exception):
 #: not slow.
 ERROR_CODES: tuple[str, ...] = (
     "PROVIDER_ERROR",
+    "INVALID_ARGUMENT",
     "NO_DATA",
     "NOT_CONFIGURED",
     "SCHEMA_DRIFT",

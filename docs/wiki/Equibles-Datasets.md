@@ -2,6 +2,13 @@
 
 Exact dataset names and documented filters for every grouped family tool. The full surface has 56 tools. Every dataset performs one JSON GET. No free-form URL, automatic pagination or provider fallback is accepted.
 
+Published MCP schemas expose these frozen entries as dataset-specific `oneOf` variants, with exact
+filter names, required filters and bounds. The callable retains its ordinary `dataset: str` and
+`filters: object` arguments. Actual `tools/call` validation uses this same catalogue, so valid calls
+reach the selected handler while unknown datasets, unsupported filters and missing required filters
+are rejected before transport. Routes and units remain as documented below; no generic route fallback
+or symbol substitution is implied by schema publication.
+
 
 ## `institutions`
 

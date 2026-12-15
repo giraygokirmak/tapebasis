@@ -448,9 +448,9 @@ async def get_earnings(ticker: str) -> dict[str, Any]:
     payload is trimmed here to the parts an agent actually uses:
 
     * ``next_earnings_date`` / ``earnings_date``
-    * ``reported``, last 12 quarterly rows (actual vs estimate)
+    * ``quarterly``, complete chronological source history (actual vs estimate)
     * ``annual``, annual history
-    * ``revisions``, most recent 200 estimate-revision rows
+    * ``revisions``, estimate revisions in their source order
     * ``price_reactions``, post-earnings moves
     * ``fundamental_series``, the ``fa-init-data-0`` chart series
     """
@@ -470,12 +470,12 @@ async def get_earnings(ticker: str) -> dict[str, Any]:
         revisions = []
     reactions = data.get("priceReactionData") or []
 
-    if not quarterly and not annual and not _has_fundamental_series(fa):
+    if not quarterly and not annual and not revisions and not reactions and not _has_fundamental_series(fa):
         raise FinvizServiceError(
             ErrorCode.NO_DATA,
             f"finviz.com has no earnings history for {symbol} "
-            "(no reported quarters, no annual history and an empty "
-            "fundamental series, typical for a recent IPO or a foreign "
+            "(no reported periods, revisions, reactions or fundamental series, "
+            "typical for a recent IPO or a foreign "
             "private issuer that only files 6-K)",
             ticker=symbol,
         )
@@ -483,15 +483,16 @@ async def get_earnings(ticker: str) -> dict[str, Any]:
     return {
         "ticker": symbol,
         "earnings_date": data.get("earningsDate"),
-        "quarterly": quarterly[-12:],
+        "quarterly": quarterly,
         "annual": annual,
-        "revisions": revisions[-200:],
+        "revisions": revisions,
         "price_reactions": reactions,
         "fundamental_series": fa if _has_fundamental_series(fa) else None,
         "counts": {
             "quarterly": len(quarterly),
             "annual": len(annual),
             "revisions": len(revisions),
+            "reactions": len(reactions),
         },
         "source": _stock_url(symbol, tab="ea"),
     }

@@ -1,4 +1,4 @@
-"""Fan-out, comparison and fallback engine across N providers.
+"""Fan-out, comparison and fallback engine across multiple providers.
 
 The rule this module implements:
 
@@ -249,7 +249,7 @@ def _error_dict(provider: str, exc: BaseException) -> dict[str, Any]:
     if isinstance(exc, RateLimited):
         return {
             "provider": provider,
-            "code": "RATE_LIMITED",
+            "code": "UPSTREAM_RATE_LIMIT",
             "message": str(exc),
         }
     if isinstance(exc, ProviderError):
@@ -258,7 +258,7 @@ def _error_dict(provider: str, exc: BaseException) -> dict[str, Any]:
         # Not a failure: this provider has no page/feed for this instrument.
         return {"provider": provider, "code": "NOT_ATTEMPTED", "message": exc.message}
     if isinstance(exc, NoDataError):
-        return {"provider": provider, "code": "NO_DATA", "message": exc.message}
+        return {"provider": exc.provider, "code": "NO_DATA", "message": exc.message}
     return {
         "provider": provider,
         "code": "PROVIDER_ERROR",
@@ -459,12 +459,12 @@ def compare_values(
     require_all_times: bool = False,
     sessions: Mapping[str, str | None] | None = None,
 ) -> dict[str, Any]:
-    """Compare the same field across N providers.
+    """Compare one field across providers without implying unsupported agreement.
 
     Produces ``values`` (provider -> raw reading), pairwise ``diff`` rows, and a
     single ``match``: ``True`` when every pair of readings that can be compared
     agrees, ``False`` when any pair disagrees, ``None`` when no pair reached a
-    verdict, including when fewer than two providers reported a usable value.
+    verdict, including when only one usable reading was supplied.
 
     ``times`` + ``max_skew_seconds`` exist because some fields are only
     comparable when the readings describe the *same* observation. A day
@@ -772,10 +772,9 @@ def compared_providers(comparison: Mapping[str, Any] | None) -> list[str]:
     concluded from them.
 
     Reading ``values`` instead answers a different question, and that is the
-    mistake this function exists to stop. Five providers can supply a price
-    while only three of the ten pairs are actually comparable, and then
-    ``agreement: true`` would read as "all five agreed" when two of them were
-    never judged.
+    mistake this function exists to stop. Multiple providers can supply a price
+    while only some pairs are actually comparable, and then ``agreement: true``
+    would read as universal agreement when some providers were never judged.
 
     Args:
         comparison: A ``compare_values`` row, or ``None``.
@@ -821,8 +820,8 @@ def field_source(
     disagreement, ``None`` nothing was judged (one reading, or no shared basis).
 
     The two lists exist because collapsing them made ``agreement: true`` read as
-    "all five providers agreed" when only three of the ten pairs had been
-    comparable at all. A caller that wants "who answered" reads ``supplied``; a
+    universal agreement when some providers had no comparable pair at all. A
+    caller that wants "who answered" reads ``supplied``; a
     caller that wants "who corroborated this number" reads ``compared``.
 
     For backwards compatibility ``compared`` also accepts the supplied set as

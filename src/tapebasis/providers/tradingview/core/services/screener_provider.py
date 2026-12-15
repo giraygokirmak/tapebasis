@@ -450,7 +450,7 @@ def _scan_with_retry(
 # own ``Analysis.time`` is not a substitute: it is stamped when the analysis
 # object is built, not when the market printed.
 # tradingview_ta adds the interval suffix to these, as to its own columns.
-TA_EXTRA_COLUMNS = (RELATIVE_VOLUME, AVERAGE_VOLUME, "update_time")
+TA_EXTRA_COLUMNS = (RELATIVE_VOLUME, AVERAGE_VOLUME, "update_time", "EMA9")
 
 
 def resilient_get_multiple_analysis(screener, interval, symbols):

@@ -42,11 +42,12 @@ import asyncio
 import json
 import os
 import re
+import time
 import weakref
 from typing import Any
 
-from .providers_state import NoDataError, ProviderError
-from .ratelimit import RateLimited, call, limiter
+from .providers_state import NoDataError, ProviderError, error_code
+from .ratelimit import RateLimited, RateLimitError, call, limiter
 from .symbols import Resolution
 
 PROVIDER = "BLOOMBERG"
@@ -271,6 +272,100 @@ def to_bloomberg(symbol: str) -> str:
 
 # ── transport ───────────────────────────────────────────────────────────────
 
+# A provider-wide failure must not charge every later quote the outer deadline.
+# Expiry permits one half-open attempt: a validated success closes the circuit,
+# while a real upstream failure restarts this fixed, bounded cooldown.
+_COOLDOWN = 60.0
+_FAILURE_THRESHOLD = 2
+_BREAKER: dict[str, Any] = {
+    "failures": 0, "opened_at": None, "probe_inflight": False,
+}
+
+
+def breaker_state() -> dict[str, Any]:
+    """Return Bloomberg's circuit state without starting any provider request."""
+    now = time.monotonic()
+    opened_at = _BREAKER.get("opened_at")
+    remaining = _COOLDOWN - (now - opened_at) if opened_at is not None else 0.0
+    if remaining <= 0:
+        remaining = 0.0
+    return {
+        "circuit": (
+            "open" if remaining > 0
+            else "half_open" if _BREAKER["failures"]
+            else "closed"
+        ),
+        "cooldown_remaining_s": round(remaining, 1),
+        "consecutive_failures": _BREAKER["failures"],
+        "failure_threshold": _FAILURE_THRESHOLD,
+        "cooldown_s": _COOLDOWN,
+    }
+
+
+def _probe_busy() -> bool:
+    """Return whether a half-open transport probe is already in flight."""
+    opened_at = _BREAKER.get("opened_at")
+    return bool(
+        _BREAKER["probe_inflight"]
+        and opened_at is not None
+        and time.monotonic() - opened_at >= _COOLDOWN
+    )
+
+
+def ensure_available(*, allow_probe: bool = False) -> None:
+    """Reject Bloomberg work during cooldown or another live half-open probe."""
+    state = breaker_state()
+    if state["circuit"] == "open":
+        raise ProviderError(
+            PROVIDER,
+            "Bloomberg circuit is open after repeated upstream failures; "
+            f"retry after {state['cooldown_remaining_s']:.0f}s",
+            code="UPSTREAM_BLOCKED",
+            circuit=state,
+        )
+    if state["circuit"] == "half_open" and not allow_probe and _probe_busy():
+        raise ProviderError(
+            PROVIDER,
+            "Bloomberg half-open recovery probe is already in flight",
+            code="UPSTREAM_BLOCKED",
+            circuit=state,
+        )
+
+
+def note_failure(code: str) -> None:
+    """Record an upstream failure and open a bounded provider-specific cooldown."""
+    if code in {"NO_DATA", "NOT_ATTEMPTED", "NOT_CONFIGURED"}:
+        return
+    _BREAKER["failures"] += 1
+    if _BREAKER["failures"] >= _FAILURE_THRESHOLD:
+        _BREAKER["opened_at"] = time.monotonic()
+    _BREAKER["probe_inflight"] = False
+
+
+def note_success() -> None:
+    """Close the failure circuit after one fully validated provider answer."""
+    _BREAKER.update(failures=0, opened_at=None, probe_inflight=False)
+
+
+def _begin_probe() -> bool:
+    """Reserve and return whether this caller owns the sole half-open probe."""
+    now = time.monotonic()
+    opened_at = _BREAKER.get("opened_at")
+    if (
+        opened_at is not None
+        and now - opened_at >= _COOLDOWN
+        and not _BREAKER["probe_inflight"]
+    ):
+        _BREAKER["probe_inflight"] = True
+        return True
+    return False
+
+
+def _release_probe() -> None:
+    """Release the half-open probe reservation after its transport attempt."""
+    if _BREAKER["probe_inflight"]:
+        _BREAKER["probe_inflight"] = False
+
 
 def _client() -> Any:
     """Import ``curl_cffi`` lazily, with an actionable error when it is absent."""
@@ -336,22 +431,53 @@ async def aclose() -> None:
 
 
 async def _fetch_html(path: str, cache_key: str) -> str:
-    """Fetch one page under the provider limiter, with a short TTL cache."""
+    """Fetch and validate one page under bounded circuit and queue controls."""
     paced = limiter(PROVIDER)
+    ensure_available()
     cached = paced.cache_get(cache_key, _CACHE_TTL)
     if isinstance(cached, str):
-        return cached
+        try:
+            _payload(cached)
+        except ProviderError:
+            if hasattr(paced, "_cache"):
+                paced._cache.pop(cache_key, None)
+        else:
+            return cached
+
+    reserved = _begin_probe()
+    half_open = breaker_state()["circuit"] == "half_open"
+    if half_open and not reserved:
+        ensure_available()
 
     async def _once() -> str:
+        ensure_available(allow_probe=reserved)
+        paced.require_open()
         session = _session()
-        response = await session.get(f"{_BASE}{path}")
-        status = response.status_code
-        body = response.text
+        try:
+            response = await session.get(f"{_BASE}{path}")
+            status = response.status_code
+            body = response.text
+        except asyncio.CancelledError:
+            # Reaching a caller deadline is not another upstream failure. A
+            # transport timeout that won the race has already been accounted for.
+            raise
+        except asyncio.TimeoutError as exc:
+            raise ProviderError(
+                PROVIDER, "Bloomberg page transport timed out", code="UPSTREAM_TIMEOUT"
+            ) from exc
+        except ProviderError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - record real provider failures
+            raise ProviderError(
+                PROVIDER, f"Bloomberg page transport failed: {exc}",
+                code=error_code(exc),
+            ) from exc
         if status == 429:
-            raise RateLimited(PROVIDER, "HTTP 429 from bloomberg.com")
+            paced.note_rate_limited()
+            raise ProviderError(
+                PROVIDER, "bloomberg.com answered HTTP 429", code="UPSTREAM_RATE_LIMIT",
+            )
         if status in (401, 403):
-            # The bot wall, not a missing instrument: back off, so a caller that
-            # keeps asking does not deepen the block.
             paced.note_rate_limited()
             raise ProviderError(
                 PROVIDER,
@@ -364,14 +490,35 @@ async def _fetch_html(path: str, cache_key: str) -> str:
             raise NoDataError(PROVIDER, f"bloomberg.com has no quote page for {path}")
         if status != 200:
             raise ProviderError(
-                PROVIDER,
-                f"bloomberg.com answered HTTP {status}",
-                code="UPSTREAM_ERROR",
+                PROVIDER, f"bloomberg.com answered HTTP {status}", code="UPSTREAM_ERROR"
             )
+        # A transport 200 alone is not success: interstitials and malformed HTML
+        # are upstream failures too. Validate before caching or circuit recovery.
+        _payload(body)
         paced.cache_set(cache_key, body)
+        note_success()
         return body
 
-    return await call(PROVIDER, _once, attempts=1)
+    try:
+        return await call(PROVIDER, _once, attempts=1)
+    except RateLimitError as exc:
+        note_failure("UPSTREAM_RATE_LIMIT")
+        raise ProviderError(
+            PROVIDER,
+            f"Bloomberg is cooling down; retry after {exc.wait_s:.0f}s",
+            code="UPSTREAM_RATE_LIMIT",
+        ) from exc
+    except NoDataError:
+        # Missing instrument data neither worsens an outage nor proves that a
+        # malformed upstream recovered. Only _fetch_html's validated body closes
+        # the circuit through the normal successful-response accounting.
+        raise
+    except ProviderError as exc:
+        note_failure(error_code(exc))
+        raise
+    finally:
+        if reserved and half_open and _BREAKER["opened_at"] is not None:
+            _release_probe()
 
 
 def _payload(html: str) -> dict[str, Any]:
@@ -575,7 +722,9 @@ async def quote(symbol: str) -> tuple[dict[str, Any], str]:
             PROVIDER,
             f"bloomberg.com has no quote for {bloomberg_id}",
         )
-    return shape_quote(quote_payload, requested=symbol), f"{_BASE}{path}"
+    shaped = shape_quote(quote_payload, requested=symbol)
+    note_success()
+    return shaped, f"{_BASE}{path}"
 
 
 async def board() -> tuple[dict[str, Any], str]:
@@ -583,7 +732,9 @@ async def board() -> tuple[dict[str, Any], str]:
     path = "/markets/rates-bonds"
     html = await _fetch_html(path, "board:markets")
     payload = _payload(html).get("props", {}).get("pageProps", {})
-    return shape_board(payload), f"{_BASE}{path}"
+    structured = shape_board(payload)
+    note_success()
+    return structured, f"{_BASE}{path}"
 
 
 __all__ = [

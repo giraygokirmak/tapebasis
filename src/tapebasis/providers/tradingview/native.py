@@ -498,7 +498,7 @@ def _history_blocking(
     """
     import websocket  # local import: optional dependency, only needed for history
 
-    resolution = RESOLUTIONS.get(interval.lower(), "1D")
+    resolution = RESOLUTIONS.get(interval, RESOLUTIONS.get(interval.lower(), "1D"))
     session, symbol_id, series_id = _token(), _token("sds_sym"), _token("sds")
     connection = websocket.create_connection(
         WS_URL,
@@ -589,7 +589,13 @@ async def history(
             rows = await blocking_pool.run(
                 _history_blocking, ticker, interval, bars, timeout
             )
-        except SymbolNotFound:
+        except SymbolNotFound as exc:
+            # The chart feed uses the same refusal for a malformed symbol and
+            # IP-scoped throttling. Preserve the documented safe classification
+            # before the access layer can turn this into a missing ticker.
+            text = str(exc).lower()
+            if "invalid symbol" in text or "resolve error" in text:
+                raise RateLimited(PROVIDER, "chart socket refused the symbol") from exc
             raise
         except Exception as exc:  # noqa: BLE001
             text = str(exc).lower()

@@ -61,6 +61,7 @@ Finviz page would fail for reasons unrelated to the code.
 | `smoke_test.py` | Installed-package initialize and tools-list exchange through a real MCP stdio client |
 | `test_quality_gate.py` | The gate's own documentation checks, isolated from an outer Git hook's `GIT_*` environment, plus isolated wiki publishing |
 | `test_git_context.py` | A real pre-push hook and wiki child push in a linked worktree, with parent Git bindings and two local remotes |
+| Additional provider and integration files | `test_contract_regressions.py` covers this audit's public contract boundaries; `test_backtest_service.py`, `test_equibles_families.py`, `test_finviz_chart.py`, `test_ghcr_verifier.py`, `test_http_pool.py`, `test_investing.py`, `test_market_indices.py`, `test_oci_image.py`, `test_options_service.py`, `test_provider_constants.py`, `test_ratelimit_loops.py`, `test_release_recovery.py`, `test_release_recovery_full.py` and `test_singleflight.py` cover their named services, transports and release checks |
 
 Tests that create temporary git repositories give those fixtures an empty `core.hooksPath`, an
 isolated `HOME`, no system git configuration, and no `GIT_*` repository bindings inherited from a

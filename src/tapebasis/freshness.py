@@ -1,8 +1,8 @@
-"""Market-print timestamps, normalised so two providers can be ordered.
+"""Market-print timestamps, normalised so multiple providers can be ordered.
 
 This exists because "which provider's price is fresher?" is only answerable if
-both sides report *when the print happened*, in a comparable form. The two
-providers express that differently:
+both sides report *when the print happened*, in a comparable form. Providers
+express that differently:
 
 * Yahoo (the TradingView leg) reports ``meta.regularMarketTime`` as a Unix
   epoch second.

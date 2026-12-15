@@ -125,7 +125,7 @@ The same envelope also contains:
   "sources": { "TRADINGVIEW": "scanner.tradingview.com", "FINVIZ": "...", "YAHOO": "...", "SA": "...", "INVESTING": "...", "BLOOMBERG": "..." },
   "errors": [ { "provider": "FINVIZ", "code": "...", "message": "..." } ],
   "warnings": [ "..." ],
-  "degraded": false,                     // true when the health monitor saw drift/downtime
+  "degraded": false,                     // attempted-provider drift, or an open Bloomberg circuit
   "generated_at": "2026-11-04T10:43:02+00:00"
 }
 ```
@@ -253,7 +253,7 @@ served and clearly labelled, not hidden.
 | `stock_extended_hours` | TradingView + Finviz + Yahoo + StockAnalysis | after-hours / pre-market price; TradingView + Yahoo overnight price |
 | `technical_analysis` | TradingView + Finviz + Yahoo | price, RSI(14), ATR(14), volume |
 | `stock_news` | Finviz + Yahoo (+ TradingView/Marketaux) | latest 10 unique stories, per-story consensus (same_url / same_title / similar_title); duplicates_collapsed |
-| `stock_backtest` | TradingView + Yahoo | strategy metrics run twice on two independent OHLCV feeds |
+| `stock_backtest` | TradingView + Yahoo | strategy metrics run independently on each provider's OHLCV feed |
 | `stock_backtest_compare` | TradingView + Yahoo | same, plus whether both feeds pick the same winning strategy |
 | `market_snapshot` | TradingView + Yahoo | indices, major crypto, FX pairs, ETFs |
 | `combined_analysis` | TradingView + Finviz + Yahoo | underlying price; data.news merges latest 10 stories with per-story consensus |
@@ -287,13 +287,24 @@ distribution.
 
 `stock_prices` exposes per-symbol `misses` and typed `errors`, so one failed ticker does not sink or
 silently vanish from the batch. A returned row without a usable price is `NO_DATA`, not an answer.
-`agrees` is `null` when neither compared field reached a verdict. The envelope's `errors`, coverage
-and notice describe those same provider-symbol outcomes: a complete `ALL` row does not overwrite an
-attempted miss elsewhere in the batch.
+`tickers` accepts a comma-separated string or an array of symbol strings. `agrees` is `null` when
+neither compared field reached a verdict. A row's `field_comparison_notes` maps a price/change field
+to its `not_compared` suppliers and timestamp `reason`, so a `supplied`/`compared` difference
+is explained locally. The envelope's `errors`, coverage and notice describe those same
+provider-symbol outcomes: a complete `ALL` row does not overwrite an attempted miss elsewhere in the
+batch.
 
-`stock_screener` forwards optional `finviz_filters` to narrow the TradingView-selected universe.
+`stock_screener` forwards optional `finviz_filters` to narrow the TradingView-selected universe;
+`country="turkey"` is a valid TradingView market, not a fabricated invalid-argument case. Finviz
+SMA quote fields are percentage distances: numeric `sma20_pct_from`, `sma50_pct_from` and
+`sma200_pct_from` have legacy numeric `sma20`/`sma50`/`sma200` aliases and are not SMA price levels.
+`dividend_yield` is a numeric percent and `dividend_ttm` is the separate cash distribution.
 `stock_earnings` uses only TradingView or Yahoo for `next_earnings_date`, never Finviz's last
-reported quarter. `stock_extended_hours` judges only the same pre/post session and requires dated
+reported quarter. Its `sections`, one-based `page` and `page_size` arguments page those same visible
+tables; the default preserves 12 quarterly rows and 200 revisions with explicit full history only on
+selection. `fundamental_series` is opt-in, `table_pages` carries counts and `has_more`, and
+`latest_quarter` stays before paging. `stock_extended_hours` judges only the same pre/post session
+and requires dated
 reads for agreement. Its overnight endpoint failures are appended to the envelope's `errors` rather
 than replacing primary-provider errors. `technical_analysis` uses the resolved TradingView symbol
 and venue rather than applying the default exchange to a bare ticker.
@@ -307,8 +318,10 @@ words with Jaccard ≥ 0.55. Duplicates inside one provider are counted in
 is provider corroboration, not independent editorial verification. When fewer
 than 10 unique stories exist, `count` is the real number, `shortfall_reason`
 explains why, and the list is never padded with duplicates. TradingView's leg
-needs `MARKETAUX_API_TOKEN`; without it that attempted leg reports `NO_DATA`
-and the other feeds still supply their real headlines. StockAnalysis and Bloomberg have no symbol-news
+needs `MARKETAUX_API_TOKEN`; without it `errors` attributes `NOT_CONFIGURED` to
+`MARKETAUX` and the other feeds still supply their real headlines. This feed error does not repaint the
+call's TradingView coverage as Marketaux coverage. A symbol no supported provider can identify adds
+`INVALID_TICKER`, which is distinct from an identified quiet news day. StockAnalysis and Bloomberg have no symbol-news
 adapter and do not contribute. Investing.com has no symbol-news adapter either. `market_sentiment`, `combined_analysis` and `stock_why_moving` embed
 the same merged block under both `data.news` and top-level `news` without re-attributing the primary
 leg's provenance. `fields.news.source` is `null`; its `coverage` and `supplied` describe only valid
@@ -342,8 +355,9 @@ and the notice states the data is not cross-checked.
 `crypto_multi_timeframe` · `crypto_multi_agent` · `futures_market_overview` · `futures_top_movers` ·
 `futures_watchlist` · `bitcoin_market_pulse` · `egx_market_overview`
 
-`market_sentiment` is single-source too, but which source depends on the environment, see
-[Sentiment](#sentiment-no-api-key-required).
+`crypto_multi_timeframe` expects a traded pair with its quote asset, for example `BTCUSDT` or
+`ETHUSDT`, rather than a bare coin name. `market_sentiment` is single-source too, but which source
+depends on the environment, see [Sentiment](#sentiment-no-api-key-required).
 
 ### Investing-only, labelled `INVESTING`, single-source by construction
 
@@ -424,8 +438,14 @@ because its page path is paced at 10 s per request; the rest are named in `warni
 quietly missing. The leg also has a total budget (`TAPEBASIS_BLOOMBERG_BATCH_BUDGET`): once it is
 spent the remaining tickers are named in `warnings` rather than waited out, so four tickers no longer
 hold a batch open for four pacing intervals. `stock_quote` bounds the leg with
-`TAPEBASIS_BLOOMBERG_QUOTE_DEADLINE`, so a slow or blocked page becomes a stated `TIMEOUT` /
-`UPSTREAM_BLOCKED` error while the other readings still go out.
+`TAPEBASIS_BLOOMBERG_QUOTE_DEADLINE`, and direct Bloomberg calls use the separate
+`TAPEBASIS_BLOOMBERG_DEADLINE_SECONDS` (both default to 12 seconds). A caller deadline is `TIMEOUT`;
+a connection-wait refusal is `UPSTREAM_TIMEOUT`, a cooling-down limiter is `UPSTREAM_RATE_LIMIT`.
+Two successive real upstream failures open a provider-specific 60-second circuit rather than filing
+each request's full deadline. Cached quotes remain usable, Bloomberg stays enabled, and after expiry
+a controlled attempt recovers on a real success or reopens the cooldown on failure. Caller cancellation
+is not a second recorded upstream failure. The direct envelopes expose circuit state and `degraded`
+at top level as well as payload context.
 
 ### StockAnalysis as a reconciliation leg
 
@@ -465,7 +485,10 @@ filing scope inside named datasets.
 | `stock_price_history` | Stored daily, weekly or monthly OHLCV with split adjustment and provider-adjusted close | Actual API response; stored history, never a live-price leg |
 
 Fourteen additional family tools expose the selected official JSON GET routes through an exact
-`dataset` name and a `filters` object. There is no free-form URL parameter. `tapebasis_tool_map`
+`dataset` name and a `filters` object. Published MCP `inputSchema` uses `oneOf` per dataset to name
+every supported filter, required filters and bounds; invalid filters are rejected before transport.
+The frozen catalogue remains runtime validation authority. There is no free-form URL parameter.
+`tapebasis_tool_map`
 returns the local frozen dataset map, including every documented path/query filter, its type,
 required flag and stated bounds. The complete map is in [Equibles datasets](docs/wiki/Equibles-Datasets.md).
 Each dataset makes exactly one GET, with no automatic pagination or
@@ -551,7 +574,7 @@ allowance is exhausted.
 | --- | --- |
 | `min_interval` | Hard floor between two requests to one provider, so a 30-ticker fan-out is not a 30-request burst |
 | `max_inflight` | Bounds concurrent requests per provider |
-| shared cooldown | After a `429` (or a websocket `invalid symbol`) every caller waits an exponentially growing, jittered pause, so one blocked request protects the whole process |
+| shared cooldown | After a `429` (or a websocket `invalid symbol`), later callers share an exponentially growing, jittered pause. Ordinary callers wait; Bloomberg rejects promptly with `UPSTREAM_RATE_LIMIT`, and its separate failure circuit has a bounded cooldown |
 | TTL cache | Absorbs the duplicate questions an agent naturally asks in one turn |
 
 Each provider's requests share one pooled connection per event loop
@@ -661,7 +684,8 @@ baseline. Verdicts:
 - `DOWN`: timeout, connection error or unexpected HTTP status
 - `UNKNOWN`: not probed yet
 
-Drift is surfaced, not swallowed: every tool response gets a `warnings` entry, `degraded: true`, and
+Drift is surfaced, not swallowed: a response with attempted-provider drift gets a `warnings` entry,
+`degraded: true`, and
 a `WARNING` appended to `notice`, scoped to the providers this call actually used. The monitor runs
 in the background (`TAPEBASIS_HEALTH_INTERVAL`, default 300 s) and tool calls only read the cached
 verdict.
@@ -805,7 +829,8 @@ Everything is optional. See [`.env.example`](.env.example) for the full list.
 | `TAPEBASIS_BLOOMBERG_IMPERSONATE` | `chrome124` | Browser fingerprint `curl_cffi` presents to bloomberg.com |
 | `TAPEBASIS_BLOOMBERG_TIMEOUT` | `30` | bloomberg.com HTTP timeout (s) |
 | `TAPEBASIS_BLOOMBERG_CACHE_TTL` | `60` | Bloomberg page cache lifetime (s) |
-| `TAPEBASIS_BLOOMBERG_QUOTE_DEADLINE` | `12.0` | Longest `stock_quote` waits for the Bloomberg leg before recording a `TIMEOUT` |
+| `TAPEBASIS_BLOOMBERG_DEADLINE_SECONDS` | `12.0` | Overall `bloomberg_quote`/`bloomberg_markets` deadline before a `TIMEOUT` error |
+| `TAPEBASIS_BLOOMBERG_QUOTE_DEADLINE`  | `12.0` | Longest `stock_quote` waits for the Bloomberg leg before recording a `TIMEOUT` |
 | `TAPEBASIS_BLOOMBERG_BATCH_MAX` | `4` | Tickers per `stock_prices` call asked of Bloomberg (its page path is paced at 10 s) |
 | `TAPEBASIS_BLOOMBERG_BATCH_BUDGET` | `12.0` | Total seconds one `stock_prices` call spends on the Bloomberg leg before naming the rest in `warnings` |
 | `TAPEBASIS_BLOCKING_THREADS` | `4` | Worker ceiling for the pool that runs blocking provider calls, separate from the loop's default executor |
@@ -860,7 +885,7 @@ No proxy configuration exists: every provider reaches its upstream directly.
                 provider's figures may be stale or incomplete.
 
 3. Check fields for per-field provenance when the response mixes sources
-   (e.g. price.source is FINVIZ while price.supplied names four providers, and
+   (e.g. price.source is FINVIZ while price.supplied names multiple providers, and
    peers.source is FINVIZ alone). Read `supplied` for who answered and
    `compared` for whose reading was actually cross-checked; `agreement`
    describes only that second set. Composite `news` instead has `source: null`;

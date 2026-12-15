@@ -296,23 +296,17 @@ async def fetch_news(
 
     async def tv_call() -> dict[str, Any]:
         """Return Marketaux headlines resolved to TradingView's ticker spelling."""
-        if not tv_res.found:
-            raise NotApplicable(TRADINGVIEW, tv_res.note or "no TradingView symbol")
-        return await tv_access.news(tv_res.symbol, limit=limit)
+        return await tv_access.news(tv_res.require(), limit=limit)
 
     async def fv_call() -> dict[str, Any]:
         """Return Finviz headlines, with optional article price reactions."""
-        if not fv_res.found:
-            raise NotApplicable(FINVIZ, fv_res.note or "Finviz has no page")
         return await fv_access.news(
-            fv_res.symbol, limit=limit, include_reactions=include_reactions
+            fv_res.require(), limit=limit, include_reactions=include_reactions
         )
 
     async def yh_call() -> dict[str, Any]:
         """Return Yahoo Finance headlines from its resolved symbol search."""
-        if not yh_res.found:
-            raise NotApplicable(YAHOO, yh_res.note or "no Yahoo symbol")
-        return await yh_access.news(yh_res.symbol, limit=limit)
+        return await yh_access.news(yh_res.require(), limit=limit)
 
     pair: Pair = await ask(tv_call, fv_call, yh_call)
     normalizers = {
@@ -324,8 +318,17 @@ async def fetch_news(
     for provider in NEWS_PROVIDERS:
         attempt = pair.attempts[provider]
         feeds[provider] = normalizers[provider](attempt.payload or {}).get("items") or []
-    errors = [error for error in pair.errors if error.get("provider") in NEWS_PROVIDERS]
+    errors = list(pair.errors)
+    if not any(resolution.found for resolution in (tv_res, fv_res, yh_res)) and not any(
+        resolution.error for resolution in (tv_res, fv_res, yh_res)
+    ):
+        errors.append({
+            "provider": "TAPEBASIS",
+            "code": "INVALID_TICKER",
+            "message": f"No supported provider could identify {ticker!r} as an instrument",
+        })
     block = merge_news(feeds, limit=limit, asked=pair.asked, errors=errors)
+    additional_errors = [error for error in errors if error not in pair.errors]
     block["endpoints"] = {
         FINVIZ: f"https://finviz.com/api/news/quote/{fv_res.symbol or ticker}",
         YAHOO: "query1.finance.yahoo.com/v1/finance/search",
@@ -343,6 +346,7 @@ async def fetch_news(
         "ticker": ticker,
         "pair": pair,
         "block": block,
+        "additional_errors": additional_errors,
         "resolutions": {
             provider: resolution.to_dict()
             for provider, resolution in (

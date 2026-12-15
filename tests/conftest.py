@@ -76,6 +76,7 @@ def _no_bloomberg_network(monkeypatch):
         raise AssertionError(f"test attempted a live bloomberg.com fetch of {path}")
 
     monkeypatch.setattr(bb_access, "_fetch_html", refuse)
+    bb_access._BREAKER.update(failures=0, opened_at=None, probe_inflight=False)
     yield real_fetch
 
 

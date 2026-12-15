@@ -55,6 +55,13 @@ async def investing_quote(symbol: str, exchange: str = "") -> dict[str, Any]:
     resolution = None
     try:
         resolution = await resolve(query, investing_access.PROVIDER)
+        if resolution.error is None and not resolution.found:
+            # Direct Investing reports an unresolved/ambiguous identity as its
+            # established NO_DATA result. Search failures remain ProviderError.
+            raise NoDataError(
+                investing_access.PROVIDER,
+                resolution.note or f"no exact Investing.com identity for {symbol}",
+            )
         resolution.require()
         data, source = await investing_access.quote_with_resolution(resolution)
     except Exception as exc:  # noqa: BLE001 - preserve the provider boundary

@@ -19,16 +19,33 @@ yield curve, which no other provider here publishes.
 """
 from __future__ import annotations
 
+import asyncio
+import os
 from typing import Any
 
 from . import bb_access
 from .health import MONITOR
-from .providers_state import DataProvider, NoDataError, envelope, error_code
+from .providers_state import (
+    DataProvider, NoDataError, ProviderError, envelope, error_code,
+)
+from .ratelimit import RateLimitError
 from .reconcile import field_source
 
 #: There is no health probe for Bloomberg: httpx cannot reproduce the TLS
 #: fingerprint that gets past the bot wall, so a probe would report a false
 #: outage. Callers are told that, instead of being handed a silent "OK".
+_DEADLINE_SECONDS = float(os.environ.get("TAPEBASIS_BLOOMBERG_DEADLINE_SECONDS", "12"))
+
+
+def _health() -> dict[str, Any]:
+    """Return response-local circuit context for Bloomberg's unprobed provider."""
+    circuit = bb_access.breaker_state()
+    return {
+        "degraded": circuit["circuit"] == "open",
+        "bloomberg_circuit": circuit,
+    }
+
+
 _NO_PROBE = (
     "Bloomberg is not covered by the upstream health monitor: its site gates "
     "plain HTTP clients on the TLS fingerprint, so an httpx probe would report a "
@@ -65,12 +82,14 @@ def _label(
         sources={bb_access.PROVIDER: source},
         warnings=[_NO_PROBE, *(warnings or [])],
         providers_answered=[bb_access.PROVIDER],
+        degraded=_health()["degraded"],
         extra={
             # This *response* was not reconciled with another provider. The
             # provider itself does join the comparison inside ``stock_quote``;
             # these fields describe the call, not the provider's standing.
             "cross_checked": False,
             "reconciliation_leg": False,
+            **_health(),
             **(extra or {}),
         },
     )
@@ -78,6 +97,8 @@ def _label(
 
 def _failed(exc: BaseException, *, extra: dict[str, Any] | None = None) -> dict[str, Any]:
     code = error_code(exc)
+    if isinstance(exc, RateLimitError):
+        code = "UPSTREAM_RATE_LIMIT"
     if isinstance(exc, NoDataError):
         # ``NoDataError`` carries no code attribute; a page that exists but has
         # nothing to quote is "no data", not a provider failure.
@@ -88,7 +109,13 @@ def _failed(exc: BaseException, *, extra: dict[str, Any] | None = None) -> dict[
         provider=DataProvider.NONE,
         errors=[{"provider": bb_access.PROVIDER, "code": code, "message": message}],
         warnings=[f"Bloomberg could not serve this request: {message}"],
-        extra={"cross_checked": False, "reconciliation_leg": False, **(extra or {})},
+        extra={
+            "cross_checked": False,
+            "reconciliation_leg": False,
+            **_health(),
+            **(extra or {}),
+        },
+        degraded=_health()["degraded"],
     )
 
 
@@ -117,7 +144,19 @@ async def bloomberg_quote(symbol: str) -> dict[str, Any]:
         ``is_exchange_delayed``.
     """
     try:
-        data, source = await bb_access.quote(symbol)
+        data, source = await asyncio.wait_for(
+            bb_access.quote(symbol), timeout=_DEADLINE_SECONDS
+        )
+    except asyncio.TimeoutError:
+        bb_access.note_failure("TIMEOUT")
+        return _failed(
+            ProviderError(
+                bb_access.PROVIDER,
+                f"Bloomberg did not answer within {_DEADLINE_SECONDS:.0f}s",
+                code="TIMEOUT",
+            ),
+            extra={"symbol": symbol},
+        )
     except Exception as exc:  # noqa: BLE001
         return _failed(exc, extra={"symbol": symbol})
     warnings = []
@@ -150,7 +189,18 @@ async def bloomberg_markets() -> dict[str, Any]:
         ``indices``, ``government_yields``, ``commodities`` and ``fx`` lists.
     """
     try:
-        data, source = await bb_access.board()
+        data, source = await asyncio.wait_for(
+            bb_access.board(), timeout=_DEADLINE_SECONDS
+        )
+    except asyncio.TimeoutError:
+        bb_access.note_failure("TIMEOUT")
+        return _failed(
+            ProviderError(
+                bb_access.PROVIDER,
+                f"Bloomberg market board did not answer within {_DEADLINE_SECONDS:.0f}s",
+                code="TIMEOUT",
+            )
+        )
     except Exception as exc:  # noqa: BLE001
         return _failed(exc)
     return _label(

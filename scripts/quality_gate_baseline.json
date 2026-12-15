@@ -33,7 +33,6 @@
     "health.py::stop",
     "health.py::summary",
     "health.py::to_dict",
-    "health.py::warnings_for",
     "merge_helpers.py::_close",
     "merge_helpers.py::_fv_quote_snapshot",
     "merge_helpers.py::fv_earnings_fields",

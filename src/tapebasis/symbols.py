@@ -51,8 +51,8 @@ from dataclasses import dataclass, field
 from typing import Any, Iterable
 
 from .http_pool import shared_client
-from .providers_state import NoDataError, ProviderError
-from .ratelimit import RateLimited, call
+from .providers_state import NoDataError, NotApplicable, ProviderError
+from .ratelimit import RateLimited, RateLimitError, call
 from . import singleflight
 from .utils import BROWSER_UA
 
@@ -140,7 +140,7 @@ class Resolution:
                 code=self.error.get("code") or "UPSTREAM_ERROR",
             )
         if self.symbol is None:
-            raise NoDataError(self.provider, self.note or f"no match for {self.query!r}")
+            raise NotApplicable(self.provider, self.note or f"no match for {self.query!r}")
         return self.symbol
 
     def to_dict(self) -> dict[str, Any]:
@@ -159,6 +159,28 @@ class Resolution:
 
 
 # ── Scoring ──────────────────────────────────────────────────────────────────
+
+
+def _search_failure(query: str, provider: str, exc: BaseException) -> Resolution:
+    """Return a typed provider-search failure instead of a claimed ticker miss."""
+    if isinstance(exc, RateLimited):
+        error = {
+            "provider": provider,
+            "code": "UPSTREAM_RATE_LIMIT",
+            "message": str(exc),
+        }
+    elif isinstance(exc, ProviderError):
+        error = exc.to_dict()
+    else:
+        error = {
+            "provider": provider,
+            "code": "UPSTREAM_RATE_LIMIT"
+            if isinstance(exc, RateLimitError) else "UPSTREAM_ERROR",
+            "message": f"symbol search failed: {exc}",
+        }
+    return Resolution(
+        query=query, provider=provider, note=error["message"], error=error,
+    )
 
 
 def _normalise(text: str) -> str:
@@ -308,19 +330,8 @@ async def resolve_tradingview(query: str, *, asset_class: str = "") -> Resolutio
 
     try:
         candidates = await _tradingview_search(bare)
-    except RateLimited as exc:
-        return Resolution(
-            query=query,
-            provider="TRADINGVIEW",
-            note=f"{exc.provider} is rate limited; symbol not resolved",
-        )
-    except Exception as exc:  # noqa: BLE001 - search failure is not fatal
-        return Resolution(
-            query=query,
-            provider="TRADINGVIEW",
-            note=f"symbol search failed: {type(exc).__name__}",
-            candidates=[],
-        )
+    except Exception as exc:  # noqa: BLE001 - search failure has typed provenance
+        return _search_failure(query, "TRADINGVIEW", exc)
 
     # Rank every plausible candidate, then confirm with the scanner. Search
     # rankings alone are not evidence that a ticker is quotable.
@@ -518,18 +529,8 @@ async def resolve_yahoo(query: str, *, asset_class: str = "") -> Resolution:
 
     try:
         candidates = await _yahoo_search(search_for)
-    except RateLimited as exc:
-        return Resolution(
-            query=query,
-            provider="YAHOO",
-            note=f"{exc.provider} is rate limited; symbol not resolved",
-        )
-    except Exception as exc:  # noqa: BLE001
-        return Resolution(
-            query=query,
-            provider="YAHOO",
-            note=f"symbol search failed: {type(exc).__name__}",
-        )
+    except Exception as exc:  # noqa: BLE001 - search failure has typed provenance
+        return _search_failure(query, "YAHOO", exc)
 
     if explicit:
         wanted_venue = query.split(":", 1)[0]

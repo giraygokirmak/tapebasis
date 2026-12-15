@@ -71,12 +71,15 @@ Providers answering but diverging is still `ALL`, with the conflict named.
 
 **`ALL` never applies to a single compared value.** `data_provider` describes the call's coverage;
 each compared value in `data` came from exactly one provider, and `fields.<field>.source` says which.
-Four providers answering means the price was cross-checked four ways, not that `data.price` is a
-number four providers produced together.
+Multiple providers answering means the price was cross-checked across those providers, not that
+`data.price` is a number they produced together.
 
 **Composite news has its own coverage.** `stock_news` resolves symbols and asks Finviz, Yahoo and
-TradingView's licensed Marketaux feed. Without a token, the attempted licensed leg returns `NO_DATA`
-and stays visible in coverage and errors. StockAnalysis and Bloomberg have no symbol-news adapter and
+TradingView's licensed Marketaux feed. Without a token, `errors` attributes `NOT_CONFIGURED` to
+`MARKETAUX`, not to TradingView or a provider that supplied another feed. The other feeds still supply
+their real headlines, and this leg's failure is not a health-monitor verdict. An unidentifiable symbol
+adds `INVALID_TICKER`, separate from an identified symbol with no current headlines. StockAnalysis and
+Bloomberg have no symbol-news adapter and
 are not credited. For `market_sentiment`, `combined_analysis` and
 `stock_why_moving`, the top-level `data_provider` describes the primary sentiment, analysis or
 editorial leg, not the merged news. `data.news` also appears as top-level `news`; both carry their
@@ -300,7 +303,7 @@ Per-field provenance, one descriptor per key in `data`:
 
 `data` holds exactly one value per compared field, so that field has exactly one `source`: the
 provider whose reading was placed there. **A compared field is never labelled with more than one
-provider**, because a value sourced from four providers does not exist: the four readings were
+provider**, because a value sourced from multiple providers does not exist: their readings were
 compared, one was chosen, and `source` names the one that was. The earlier `{"price": "ALL"}`
 spelling collapsed that distinction and read as if the number were a joint product of every
 provider. Composite `data.news` is the documented exception: it is a merge of stories, not a chosen
@@ -321,11 +324,13 @@ sessions are two observations, so nothing was concluded from that pair. Reading 
 "every provider agreed" was the mistake the split exists to stop. `supplied` says who answered;
 `compared` says whose reading actually corroborated the number in `data`; `agreement` describes
 exactly that second set. A field a tool serves but does not cross-check (`previous_close` on
-`stock_prices`, a peer list) has an empty `compared` and a `null` `agreement`, even when several
-providers supplied it.
+`stock_prices`, a peer list) has an empty `compared` and a `null` `agreement`, even when multiple
+providers supplied it. A `stock_prices` row's `field_comparison_notes` maps each affected
+price/change field to `not_compared`, the suppliers left outside comparison, and `reason`, the
+timestamp or field-scope reason. The `supplied`/`compared` difference needs no silent inference.
 
 `providers_answered` names who answered for the response as a whole, which is a third scope again.
-The three differ on any tool with uneven coverage: a quote gets its price from four providers but its
+The three differ on any tool with uneven coverage: a quote gets its price from several providers but its
 peer list from Finviz alone.
 
 To go one step further: `comparisons[].values` holds every provider's raw reading keyed by label, and
@@ -507,6 +512,8 @@ Real failures only:
 `NOT_ATTEMPTED` is **excluded**. It means "this provider has no such capability" (Finviz has no spot
 gold quote, TradingView publishes no options chain), which is a structural fact, not an error. Once
 `stock_quote` has resolved a provider's symbol, an empty answer is `NO_DATA`, not `NOT_ATTEMPTED`.
+When no supported resolver can identify the requested symbol, `stock_quote` fails early with
+`INVALID_TICKER` and does not manufacture a Bloomberg URL for it.
 
 `stock_prices` repeats attempted failures in each affected row's `errors` and explains them in its
 `misses` map. Every error carries both `provider` and `symbol`; provider exception codes are retained.
@@ -523,16 +530,19 @@ primary legs' `ALL`/`PARTIAL` coverage classification. `overnight`, `overnight_s
 `overnight_readings`, `overnight_comparison` and `overnight_errors` stay together so a null selected
 print cannot silently conceal an attempted endpoint's failure.
 
-Common codes: `UPSTREAM_TIMEOUT`, `UPSTREAM_RATE_LIMIT`, `UPSTREAM_BLOCKED`, `UPSTREAM_ERROR`,
-`NO_DATA`, `PARSE_ERROR`, `INVALID_TICKER`, `NOT_CONFIGURED`, `SCHEMA_DRIFT`, `PROVIDER_ERROR`.
+Common codes: `TIMEOUT`, `UPSTREAM_TIMEOUT`, `UPSTREAM_RATE_LIMIT`, `UPSTREAM_BLOCKED`,
+`UPSTREAM_ERROR`, `NO_DATA`, `PARSE_ERROR`, `INVALID_ARGUMENT`, `INVALID_TICKER`, `NOT_CONFIGURED`,
+`SCHEMA_DRIFT`, `PROVIDER_ERROR`.
 
 Two codes are deliberately distinct rather than merged:
 
 - `TIMEOUT` is **this server's own deadline** expiring on a paced leg (Bloomberg's page path is paced
   at 10 s per request), so the request may well have succeeded a moment later. Retrying is sensible.
-- `UPSTREAM_TIMEOUT` is the **upstream itself** timing out.
+- `UPSTREAM_TIMEOUT` is the **upstream connection wait** being refused.
+- `UPSTREAM_RATE_LIMIT` reports a paced leg that is cooling down rather than a server `TIMEOUT`.
 
-Collapsing them would tell a caller to retry a leg that is not slow. `SCHEMA_DRIFT` is this server
+Collapsing the first two would tell a caller to retry a leg that is not slow. A real provider
+failure remains in `errors`; it does not become a synthetic health-monitor issue. `SCHEMA_DRIFT` is this server
 reporting that a provider's payload no longer parses, as distinct from a reconciliation disagreement,
 which is not an error at all and lives in `comparisons`.
 
@@ -558,8 +568,12 @@ shared expiry retains normal volume and open-interest comparisons. Backtest resu
 suppression and forced exit at the final close.
 
 ### `degraded`
-`true` when the health monitor reports drift or an outage **for a provider this call actually used**.
-Health problems on an unused provider do not mark the response degraded.
+`true` when the health monitor reports drift or an outage **for a provider this call attempted**.
+A response that attempted Bloomberg is also degraded while that provider's circuit is open. Direct
+Bloomberg envelopes expose the circuit context as well. Problems on an unattempted provider do not
+mark the response degraded, and an empty internal scope never expands to the global `ALL` health
+state. The explicit `tapebasis_health` report is the global health view and includes
+`bloomberg_circuit`; ordinary response health is not a substitute for it.
 
 ### `generated_at`
 UTC ISO-8601 timestamp of response construction.

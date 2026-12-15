@@ -415,7 +415,7 @@ TOOL_CATALOG: tuple[dict[str, object], ...] = (
         "comparison": "return, win rate, trade count, drawdown and Sharpe across feeds",
         "notes": (
             "The strategy runs twice: once on TradingView's chart-websocket OHLCV and once "
-            "on Yahoo's chart-API OHLCV. The metric comparison says whether the two feeds "
+            "on Yahoo's chart-API OHLCV. The metric comparison says whether their feeds "
             "support the same conclusion; `chosen_backtest` names whose numbers are shown. "
             "Finviz has no history endpoint and is not asked."
         ),

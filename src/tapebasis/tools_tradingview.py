@@ -267,7 +267,7 @@ async def crypto_multi_timeframe(
     """Multi-timeframe technical read for a crypto symbol (TradingView-only).
 
     Args:
-        symbol: Coin symbol (``BTC``, ``ETH``).
+        symbol: Traded pair, including its quote asset (``BTCUSDT``, ``ETHUSDT``).
         exchange: TradingView venue.
 
     Returns:
@@ -398,7 +398,7 @@ async def stock_backtest(
         strategy: One of ``rsi``, ``bollinger``, ``macd``, ``ema_cross``,
             ``supertrend``, ``donchian``, ``rsi_pullback``, ``keltner_breakout``,
             ``triple_ema``.
-        period: ``6mo``, ``1y``, ``2y``, ``5y``, …
+        period: ``1mo``, ``3mo``, ``6mo``, ``1y`` or ``2y``; ``1m``/``3m``/``6m`` are month aliases.
         initial_capital: Starting cash.
         interval: ``1d`` or ``1h``.
         include_trade_log: Include the per-trade log.
@@ -410,6 +410,11 @@ async def stock_backtest(
         ``comparisons`` holds the metric-by-metric agreement.
     """
     from .providers.tradingview.core.services import backtest_service
+
+    try:
+        period = yh_access.history_period(period)
+    except ValueError as exc:
+        raise ProviderError("YAHOO", str(exc), code="INVALID_ARGUMENT") from exc
 
     tv_res = await resolve_tradingview(symbol)
     yh_res = await _yahoo_resolution(symbol)
@@ -494,9 +499,9 @@ async def stock_backtest(
             "chosen_backtest": chosen,
         },
         data=data,
-        health_warn=MONITOR.warnings_for(providers_in(pair) or (TRADINGVIEW, YAHOO)),
+        health_warn=MONITOR.warnings_for(pair.asked),
         degraded=any(
-            issue["provider"] in providers_in(pair) for issue in MONITOR.issues()
+            issue["provider"] in pair.asked for issue in MONITOR.issues()
         ),
     )
 
@@ -516,6 +521,11 @@ async def stock_backtest_compare(
         strategy they agree on (or a stated disagreement).
     """
     from .providers.tradingview.core.services import backtest_service
+
+    try:
+        period = yh_access.history_period(period)
+    except ValueError as exc:
+        raise ProviderError("YAHOO", str(exc), code="INVALID_ARGUMENT") from exc
 
     tv_res = await resolve_tradingview(symbol)
     yh_res = await _yahoo_resolution(symbol)
@@ -580,9 +590,9 @@ async def stock_backtest_compare(
         },
         extra={"backtest_compare": data},
         data=data,
-        health_warn=MONITOR.warnings_for(providers_in(pair) or (TRADINGVIEW, YAHOO)),
+        health_warn=MONITOR.warnings_for(pair.asked),
         degraded=any(
-            issue["provider"] in providers_in(pair) for issue in MONITOR.issues()
+            issue["provider"] in pair.asked for issue in MONITOR.issues()
         ),
     )
 
@@ -674,9 +684,9 @@ async def _snapshot_impl() -> dict[str, Any]:
         },
         extra={"snapshot": data},
         data=data,
-        health_warn=MONITOR.warnings_for(providers_in(pair) or (TRADINGVIEW, YAHOO)),
+        health_warn=MONITOR.warnings_for(pair.asked),
         degraded=any(
-            issue["provider"] in providers_in(pair) for issue in MONITOR.issues()
+            issue["provider"] in pair.asked for issue in MONITOR.issues()
         ),
     )
 
@@ -978,9 +988,9 @@ async def combined_analysis(symbol: str, exchange: str = "NASDAQ", timeframe: st
         },
         additional_errors=analyst_errors,
         data=data,
-        health_warn=MONITOR.warnings_for(providers_in(pair) or (TRADINGVIEW, FINVIZ)),
+        health_warn=MONITOR.warnings_for(pair.asked),
         degraded=any(
-            issue["provider"] in providers_in(pair) for issue in MONITOR.issues()
+            issue["provider"] in pair.asked for issue in MONITOR.issues()
         ),
     )
     if analyst_targets is not None:

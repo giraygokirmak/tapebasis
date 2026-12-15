@@ -105,7 +105,10 @@ Yahoo, deduplicates across providers and fills the latest-10 window with
 whatever real stories exist. With no Marketaux token only Finviz and Yahoo
 contribute. With a token, the free plan's cap of three Marketaux articles means
 that feed alone usually cannot supply ten; Finviz and Yahoo still contribute
-their real articles, and a shortfall is reported rather than padded. Local
+their real articles, and a shortfall is reported rather than padded. A missing token returns a
+`NOT_CONFIGURED` error attributed to `MARKETAUX`, not `NO_DATA` misattributed to TradingView; an
+unidentifiable symbol returns `INVALID_TICKER`. Neither request failure creates a health-monitor claim.
+Local
 scoring over Finviz headlines has no Marketaux cap.
 
 Marketaux is subject to the same outgoing-request discipline as the price providers

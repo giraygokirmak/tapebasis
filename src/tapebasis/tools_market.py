@@ -153,11 +153,14 @@ MAX_SESSION_AGE_SECONDS = 8 * 3600.0
 def _health(kwargs: dict[str, Any]) -> dict[str, Any]:
     """Attach monitor-derived warnings/degraded flag scoped to attempted providers."""
     MONITOR.ensure_started()
-    providers = kwargs.get("providers") or ALL_PROVIDERS
+    providers = kwargs["providers"] if "providers" in kwargs else ALL_PROVIDERS
     return {
         "health_warn": MONITOR.warnings_for(providers),
         "degraded": any(
             issue["provider"] in providers for issue in MONITOR.issues()
+        ) or (
+            BLOOMBERG in providers
+            and bb_access.breaker_state()["circuit"] == "open"
         ),
     }
 
@@ -179,10 +182,23 @@ async def _symbols_for(
     if ":" in symbol:
         ticker = symbol.strip().upper()
 
-    async def investing_resolution() -> Resolution:
-        """Return a failed resolution without cancelling the other providers."""
+    async def isolated_resolution(provider: str) -> Resolution:
+        """Return one provider resolution failure without cancelling its peers."""
         from .reconcile import _error_dict
 
+        try:
+            return await resolve(symbol, provider)
+        except Exception as exc:  # noqa: BLE001 - preserve provider identity
+            return Resolution(
+                query=symbol,
+                provider=provider,
+                method="search",
+                note=f"provider identity search failed: {exc}",
+                error=_error_dict(provider, exc),
+            )
+
+    async def investing_resolution() -> Resolution:
+        """Return a failed resolution without cancelling the other providers."""
         if not include_investing:
             return Resolution(
                 query=symbol,
@@ -201,9 +217,9 @@ async def _symbols_for(
             )
 
     tv_res, fv_res, yh_res, iw_res = await asyncio.gather(
-        resolve(symbol, TRADINGVIEW),
-        resolve(symbol, FINVIZ),
-        resolve(symbol, YAHOO),
+        isolated_resolution(TRADINGVIEW),
+        isolated_resolution(FINVIZ),
+        isolated_resolution(YAHOO),
         investing_resolution(),
     )
     bb_res = _bloomberg_resolution(symbol)
@@ -829,54 +845,54 @@ async def stock_quote(symbol: str) -> dict[str, Any]:
     sa_res = resolved["SA"]
     iw_res = resolved["INVESTING"]
     bb_res = resolved["BLOOMBERG"]
+    proven = (tv_res, yh_res, iw_res)
+    if not any(resolution.found for resolution in proven):
+        # Mechanical US slugs are fetch addresses, not identification evidence.
+        # A search or transport failure must remain its own provider error rather
+        # than being collapsed into an unsupported ticker by this gate.
+        resolution_errors = [
+            resolution.error for resolution in proven + (fv_res, sa_res)
+            if resolution.error
+        ]
+        errors = resolution_errors or [{
+            "provider": "TAPEBASIS",
+            "code": "INVALID_TICKER",
+            "message": f"No supported provider could identify {symbol!r}; no Bloomberg URL was guessed",
+        }]
+        return envelope(
+            None,
+            provider=DataProvider.NONE,
+            errors=errors,
+            extra={"symbol": ticker, "resolutions": resolved["resolutions"]},
+        )
 
     async def tv_call() -> dict[str, Any]:
-        if not tv_res.found:
-            raise NotApplicable(TRADINGVIEW, tv_res.note or f"no TradingView symbol for {symbol}")
+        tv_res.require()
         # The scanner row is TradingView's own quote and carries open/high/low,
         # volume, the 52-week range and fundamentals in one request.
         return await tv_access.quote(tv_res.symbol)
 
     async def fv_call() -> dict[str, Any]:
-        if not fv_res.found:
-            raise NotApplicable(FINVIZ, fv_res.note or f"Finviz does not carry {symbol}")
+        fv_res.require()
         return await fv_access.quote(fv_res.symbol)
 
     async def yh_call() -> dict[str, Any]:
-        if not yh_res.found:
-            # "Yahoo has no ticker for this" is not an outage. Saying so keeps
-            # ``errors`` for real failures, an agent reading the envelope must
-            # be able to tell "provider is down" from "provider never had it".
-            raise NotApplicable(YAHOO, yh_res.note or f"Yahoo Finance does not carry {symbol}")
+        yh_res.require()
         return await yh_access.quote(yh_res.symbol)
 
     async def sa_call() -> dict[str, Any]:
-        if not sa_res.found:
-            raise NotApplicable(
-                SA, sa_res.note or f"StockAnalysis does not carry {symbol}"
-            )
+        sa_res.require()
         return await sa_access.quote(sa_res.symbol)
 
     async def investing_call() -> dict[str, Any]:
-        if iw_res.error:
-            raise ProviderError(
-                INVESTING,
-                iw_res.error.get("message") or "Investing identity resolution failed",
-                code=iw_res.error.get("code") or "UPSTREAM_ERROR",
-            )
-        if not iw_res.found:
-            raise NotApplicable(
-                INVESTING, iw_res.note or f"no exact Investing.com identity for {symbol}"
-            )
+        iw_res.require()
         data, _source = await investing_access.quote_with_resolution(iw_res)
         return data
 
     async def bb_call() -> dict[str, Any]:
-        if not bb_res.found:
-            raise NotApplicable(
-                BLOOMBERG, bb_res.note or f"Bloomberg has no id for {symbol}"
-            )
+        bb_res.require()
         try:
+            bb_access.ensure_available()
             data, _source = await asyncio.wait_for(
                 bb_access.quote(symbol), timeout=BLOOMBERG_DEADLINE_SECONDS
             )
@@ -891,6 +907,14 @@ async def stock_quote(symbol: str) -> dict[str, Any]:
                 "call is reported rather than waited out",
                 code="TIMEOUT",
             ) from exc
+        except Exception as exc:  # noqa: BLE001 - normalize limiter pre-gating
+            if isinstance(exc, bb_access.RateLimitError):
+                raise ProviderError(
+                    BLOOMBERG,
+                    f"Bloomberg is cooling down; retry after {exc.wait_s:.0f}s",
+                    code="UPSTREAM_RATE_LIMIT",
+                ) from exc
+            raise
         return data
 
     async def forecast_call() -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
@@ -1182,7 +1206,7 @@ async def stock_quote(symbol: str) -> dict[str, Any]:
             "analyst_targets": _analyst_target_blocks(pair, tv_forecast),
         },
         additional_errors=[forecast_error] if forecast_error else [],
-        **_health({"providers": providers_in(pair) or ALL_PROVIDERS}),
+        **_health({"providers": pair.asked}),
     )
     # The NONE contract keeps ``data`` empty: analyst keys that would all be
     # null must not turn an unanswered quote into a populated payload.
@@ -1289,7 +1313,7 @@ def _batch_error_map(
 # ── Bulk prices ──────────────────────────────────────────────────────────────
 
 
-async def stock_prices(tickers: str) -> dict[str, Any]:
+async def stock_prices(tickers: str | list[str]) -> dict[str, Any]:
     """Prices for several instruments at once, from every provider that carries them.
 
     Each ticker is resolved per provider and looked up natively: TradingView's
@@ -1305,7 +1329,8 @@ async def stock_prices(tickers: str) -> dict[str, Any]:
     in ``warnings`` rather than silently missing.
 
     Args:
-        tickers: Comma-separated symbols, e.g. ``"AAPL,MSFT,XAUUSD"``.
+        tickers: Comma-separated symbols or a JSON array of symbol strings,
+            e.g. ``"AAPL,MSFT,XAUUSD"`` or ``["AAPL", "MSFT"]``.
 
     Returns:
         Envelope whose ``data`` is a list of rows, each with ``symbol``,
@@ -1323,7 +1348,10 @@ async def stock_prices(tickers: str) -> dict[str, Any]:
         original provider error codes visible, with the envelope aggregating
         those failures and the row-derived comparison verdicts.
     """
-    requested = [t.strip().upper() for t in tickers.split(",") if t.strip()]
+    parts = tickers.split(",") if isinstance(tickers, str) else tickers
+    if not isinstance(parts, list) or any(not isinstance(t, str) for t in parts):
+        raise ValueError("tickers must be a comma-separated string or an array of strings")
+    requested = [t.strip().upper() for t in parts if t.strip()]
     if not requested:
         return envelope(
             [],
@@ -1351,7 +1379,6 @@ async def stock_prices(tickers: str) -> dict[str, Any]:
     fv_symbols = [
         r["FINVIZ"].symbol for r in resolved.values() if r["FINVIZ"].found
     ]
-
     async def tv_call() -> dict[str, Any]:
         if not tv_tickers:
             raise NotApplicable(TRADINGVIEW, "no TradingView symbol resolved")
@@ -1390,6 +1417,15 @@ async def stock_prices(tickers: str) -> dict[str, Any]:
 
         rows: dict[str, dict[str, Any]] = {}
         errors: list[dict[str, Any]] = []
+        for symbol, entry in resolved.items():
+            if entry["YAHOO"].error:
+                errors.append(_batch_error(
+                    YAHOO, symbol, ProviderError(
+                        YAHOO,
+                        entry["YAHOO"].error.get("message") or "Yahoo identity resolution failed",
+                        code=entry["YAHOO"].error.get("code") or "UPSTREAM_ERROR",
+                    ),
+                ))
         for symbol, row, error in await asyncio.gather(
             *(_one(symbol, ticker) for symbol, ticker in askable)
         ):
@@ -1517,16 +1553,33 @@ async def stock_prices(tickers: str) -> dict[str, Any]:
                 )
                 continue
             try:
+                bb_access.ensure_available()
                 data, _source = await asyncio.wait_for(
                     bb_access.quote(symbol),
                     timeout=min(remaining, BLOOMBERG_DEADLINE_SECONDS),
                 )
                 rows[symbol] = data
             except asyncio.TimeoutError:
-                error = _batch_no_data(
+                error = _batch_error(
                     BLOOMBERG,
                     symbol,
-                    f"no answer within {min(remaining, BLOOMBERG_DEADLINE_SECONDS):.0f}s",
+                    ProviderError(
+                        BLOOMBERG,
+                        f"no answer within {min(remaining, BLOOMBERG_DEADLINE_SECONDS):.0f}s",
+                        code="TIMEOUT",
+                    ),
+                )
+                errors.append(error)
+                misses[symbol] = error["message"]
+            except bb_access.RateLimitError as exc:
+                error = _batch_error(
+                    BLOOMBERG,
+                    symbol,
+                    ProviderError(
+                        BLOOMBERG,
+                        f"Bloomberg is cooling down; retry after {exc.wait_s:.0f}s",
+                        code="UPSTREAM_RATE_LIMIT",
+                    ),
                 )
                 errors.append(error)
                 misses[symbol] = error["message"]
@@ -1565,16 +1618,16 @@ async def stock_prices(tickers: str) -> dict[str, Any]:
         for provider in MARKET_PROVIDERS:
             if not (
                 resolved[symbol][provider].found
-                or (provider == INVESTING and resolved[symbol][provider].error)
+                or resolved[symbol][provider].error is not None
             ):
                 continue
             if provider == TRADINGVIEW:
                 asked.add(provider)
             elif provider == FINVIZ:
                 asked.add(provider)
-            elif provider == YAHOO and resolved[symbol][YAHOO].found:
+            elif provider == YAHOO:
                 asked.add(provider)
-            elif provider == SA and symbol in sa_slugs:
+            elif provider == SA and (symbol in sa_slugs or resolved[symbol][SA].error):
                 asked.add(provider)
             elif provider == INVESTING and (
                 resolved[symbol][INVESTING].found
@@ -1595,6 +1648,12 @@ async def stock_prices(tickers: str) -> dict[str, Any]:
     for provider in MARKET_PROVIDERS:
         symbol_errors, batch_errors = _batch_error_map(provider, pair, asked_by_provider)
         for symbol in requested:
+            resolution = resolved[symbol][provider]
+            if resolution.error and symbol not in symbol_errors:
+                try:
+                    resolution.require()
+                except ProviderError as exc:
+                    symbol_errors[symbol] = _batch_error(provider, symbol, exc)
             if symbol in symbol_errors:
                 row_failures[symbol][provider] = symbol_errors[symbol]
             elif (
@@ -1989,6 +2048,17 @@ async def stock_prices(tickers: str) -> dict[str, Any]:
             # the field name makes the provenance auditable instead of implied.
             "price_field": source.get("price_field"),
             "fields": fields,
+            "field_comparison_notes": {
+                name: {
+                    "not_compared": [
+                        p for p in descriptor["supplied"] if p not in descriptor["compared"]
+                    ],
+                    "reason": "A usable print timestamp is required for this comparison.",
+                }
+                for name, descriptor in fields.items()
+                if name in {"price", "change_percent"}
+                and set(descriptor["supplied"]) - set(descriptor["compared"])
+            },
             "company": next(
                 (r.get("company") for r in readings.values() if r.get("company")), None
             ),
@@ -2096,9 +2166,12 @@ async def stock_prices(tickers: str) -> dict[str, Any]:
             for field in ("price", "change_percent")
             if field in row.get("comparisons", {})
         ],
-        health_warn=MONITOR.warnings_for(providers_in(pair) or ALL_PROVIDERS),
+        health_warn=MONITOR.warnings_for(pair.asked),
         degraded=any(
-            issue["provider"] in providers_in(pair) for issue in MONITOR.issues()
+            issue["provider"] in pair.asked for issue in MONITOR.issues()
+        ) or (
+            BLOOMBERG in pair.asked
+            and bb_access.breaker_state()["circuit"] == "open"
         ),
     )
 
@@ -2283,9 +2356,9 @@ async def stock_screener(
         warnings=warnings,
         extra={"screener": data},
         data=data,
-        health_warn=MONITOR.warnings_for(providers_in(pair) or ALL_PROVIDERS),
+        health_warn=MONITOR.warnings_for(pair.asked),
         degraded=any(
-            issue["provider"] in providers_in(pair) for issue in MONITOR.issues()
+            issue["provider"] in pair.asked for issue in MONITOR.issues()
         ),
     )
 
@@ -2453,7 +2526,13 @@ async def market_indices() -> dict[str, Any]:
             "providers_answered": [p for p in ALL_PROVIDERS if p in present],
             "readings": present,
             "comparison": {"level": level_cmp},
-            "agree": level_cmp["match"] is not False,
+            # Null means no comparison verdict, including a single reading.
+            # The detailed comparison retains any pairwise session reason.
+            "agree": level_cmp["match"],
+            "comparison_note": (
+                None if level_cmp["match"] is not None or level_cmp.get("pairs")
+                else "Only one provider supplied this index level; no comparison pair was available."
+            ),
         }
 
     multi = {
@@ -2473,9 +2552,9 @@ async def market_indices() -> dict[str, Any]:
         extra={"index_set": sorted(indices), "multi_source_indices": sorted(multi)},
         data={"indices": indices},
         provider=overall,
-        health_warn=MONITOR.warnings_for(providers_in(pair) or ALL_PROVIDERS),
+        health_warn=MONITOR.warnings_for(pair.asked),
         degraded=any(
-            issue["provider"] in providers_in(pair) for issue in MONITOR.issues()
+            issue["provider"] in pair.asked for issue in MONITOR.issues()
         ),
     )
 
@@ -2525,10 +2604,11 @@ async def stock_news(symbol: str, limit: int = NEWS_LIMIT, include_reactions: bo
             + data["shortfall_reason"] + "."
         ] if data["shortfall_reason"] else [],
         extra={"news": data, "resolutions": result["resolutions"]},
+        additional_errors=result.get("additional_errors", ()),
         data=data,
-        health_warn=MONITOR.warnings_for(providers_in(pair) or ALL_PROVIDERS),
+        health_warn=MONITOR.warnings_for(pair.asked),
         degraded=any(
-            issue["provider"] in providers_in(pair) for issue in MONITOR.issues()
+            issue["provider"] in pair.asked for issue in MONITOR.issues()
         ),
     )
 
@@ -2671,14 +2751,107 @@ async def stock_options_chain(symbol: str, expiry: str | None = None) -> dict[st
         },
         extra={"options": data},
         data=data,
-        health_warn=MONITOR.warnings_for(providers_in(pair) or ALL_PROVIDERS),
+        health_warn=MONITOR.warnings_for(pair.asked),
         degraded=any(
-            issue["provider"] in providers_in(pair) for issue in MONITOR.issues()
+            issue["provider"] in pair.asked for issue in MONITOR.issues()
         ),
     )
 
 
 # ── Earnings ─────────────────────────────────────────────────────────────────
+
+
+def _validate_earnings_page(page: int, page_size: int) -> None:
+    """Return normally for one-based pagination or raise typed INVALID_ARGUMENT."""
+    if isinstance(page, bool) or not isinstance(page, int) or page < 1:
+        raise ProviderError(
+            "TAPEBASIS", "page must be a positive integer starting at one",
+            code="INVALID_ARGUMENT",
+        )
+    if (
+        isinstance(page_size, bool)
+        or not isinstance(page_size, int)
+        or not 1 <= page_size <= 200
+    ):
+        raise ProviderError(
+            "TAPEBASIS", "page_size must be an integer from 1 through 200",
+            code="INVALID_ARGUMENT",
+        )
+
+
+def _paged_earnings(
+    payload: dict[str, Any], *, sections: str | None, page: int, page_size: int,
+) -> dict[str, Any]:
+    """Return legacy tables or source slices and pagination provenance.
+
+    An omitted selection preserves the exact visible legacy tables: the newest 12
+    quarterly rows, newest 200 revisions, and complete annual and reaction
+    tables. It ignores ``page_size`` so the default 50 cannot shorten them. An
+    explicit comma-separated selection pages source tables in their chronological,
+    oldest-first order. ``fundamental_series`` is excluded from table selection,
+    so that opt-in block is added by the tool separately.
+    """
+    allowed = ("quarterly", "annual", "revisions", "price_reactions")
+    legacy = sections is None
+    if legacy:
+        selected = allowed
+    else:
+        if not isinstance(sections, str):
+            raise ProviderError(
+                "TAPEBASIS", "sections must be a comma-separated string",
+                code="INVALID_ARGUMENT",
+            )
+        selected = [
+            name for name in dict.fromkeys(
+                item.strip().lower() for item in sections.split(",") if item.strip()
+            )
+            if name in allowed
+        ]
+        unsupported = sorted({
+            item.strip().lower() for item in sections.split(",") if item.strip()
+        } - {*allowed, "fundamental_series"})
+        if unsupported:
+            raise ProviderError(
+                "TAPEBASIS",
+                f"unsupported earnings sections: {unsupported}; choose {list(allowed)}",
+                code="INVALID_ARGUMENT",
+            )
+        if not selected:
+            raise ProviderError(
+                "TAPEBASIS",
+                "sections must select at least one of quarterly, annual, revisions, "
+                "price_reactions",
+                code="INVALID_ARGUMENT",
+            )
+    _validate_earnings_page(page, page_size)
+    result: dict[str, Any] = {}
+    metadata: dict[str, Any] = {}
+    for name in selected:
+        values = payload.get(name) or []
+        if not isinstance(values, list):
+            raise ProviderError(
+                "FINVIZ", f"earnings section {name} is not a table", code="SCHEMA_DRIFT",
+            )
+        if legacy:
+            legacy_cap = {"quarterly": 12, "revisions": 200}.get(name)
+            source = values[-legacy_cap:] if legacy_cap is not None else values
+            start, end = 0, len(source)
+        else:
+            source = values
+            start, end = (page - 1) * page_size, page * page_size
+        result[name] = source[start:end]
+        metadata[name] = {
+            "page": page,
+            "page_size": len(source) if legacy else page_size,
+            "source_total": len(source),
+            "returned": len(source[start:end]),
+            "has_more": end < len(source),
+            "default_cap_applied": legacy and name in {"quarterly", "revisions"},
+            "upstream_full_count": (payload.get("counts") or {}).get(name, len(source)),
+        }
+    result["table_pages"] = metadata
+    result["sections"] = list(selected)
+    return result
 
 
 def _et_timestamp_to_iso(value: Any) -> str | None:
@@ -2690,7 +2863,13 @@ def _et_timestamp_to_iso(value: Any) -> str | None:
         return None
 
 
-async def stock_earnings(symbol: str) -> dict[str, Any]:
+async def stock_earnings(
+    symbol: str,
+    *,
+    sections: str | None = None,
+    page: int = 1,
+    page_size: int = 50,
+) -> dict[str, Any]:
     """Earnings calendar and history for one ticker.
 
     Finviz owns the detailed tables (reported quarters, estimate revisions,
@@ -2701,6 +2880,18 @@ async def stock_earnings(symbol: str) -> dict[str, Any]:
 
     Args:
         symbol: Ticker.
+        sections: Optional comma-separated selection of ``quarterly``, ``annual``,
+            ``revisions``, ``price_reactions`` and ``fundamental_series``.
+            Omitted means the original numeric tables, not the chart-series block.
+        page: One-based source page within explicitly selected tables, in their
+            chronological, oldest-first order. Defaults legacy tables ignore it.
+        page_size: Rows per explicit source page, from 1 through 200.
+
+    Default tables preserve their older visible output (the latest 12 quarterly
+    rows, latest 200 revisions, and full annual and reaction tables), irrespective
+    of ``page_size``. Selecting a table explicitly makes its full source history
+    paginable. ``fundamental_series`` is opt-in only and does not create a table
+    page. Upstream reads and Equibles reconciliation never change with pagination.
 
     When ``TAPEBASIS_EQUIBLES_API_KEY`` is configured, Equibles's analyst
     estimates are asked too. An EPS estimate value enters ``comparisons`` only
@@ -2710,31 +2901,30 @@ async def stock_earnings(symbol: str) -> dict[str, Any]:
     request is made and Equibles stays outside the provider scope entirely.
 
     Returns:
-        Envelope with ``data.next_earnings_date``, the Finviz tables, a
-        ``date_comparison`` block and ``eps_estimate_analyst_counts`` (the
+        Envelope with ``data.next_earnings_date``, selected Finviz page tables,
+        ``table_pages`` metadata, a ``date_comparison`` block and
+        ``eps_estimate_analyst_counts`` (the
         single-source Equibles EPS-estimate contributor counts, keyed by that
         provider's period label, null when the provider supplies no count).
     """
+    _validate_earnings_page(page, page_size)
+    if sections is not None and not isinstance(sections, str):
+        raise ProviderError(
+            "TAPEBASIS", "sections must be a comma-separated string",
+            code="INVALID_ARGUMENT",
+        )
     resolved = await _symbols_for(symbol)
     ticker = strip_exchange(symbol).upper()
 
     async def tv_call() -> dict[str, Any]:
-        if not resolved["TRADINGVIEW"].found:
-            raise NotApplicable(
-                TRADINGVIEW, resolved["TRADINGVIEW"].note or "no TradingView symbol"
-            )
-        return await tv_access.earnings(resolved["TRADINGVIEW"].symbol)
+        return await tv_access.earnings(resolved["TRADINGVIEW"].require())
 
     async def fv_call() -> dict[str, Any]:
-        if not resolved["FINVIZ"].found:
-            raise NotApplicable(FINVIZ, resolved["FINVIZ"].note or "Finviz has no page")
-        return await fv_access.earnings(resolved["FINVIZ"].symbol)
+        return await fv_access.earnings(resolved["FINVIZ"].require())
 
     async def yh_call() -> dict[str, Any]:
         # Yahoo's chart meta carries the next scheduled earnings timestamp.
-        if not resolved["YAHOO"].found:
-            raise NotApplicable(YAHOO, resolved["YAHOO"].note or "no Yahoo symbol")
-        return await yh_access.quote(resolved["YAHOO"].symbol)
+        return await yh_access.quote(resolved["YAHOO"].require())
 
     async def eq_call() -> dict[str, Any]:
         """Ask Equibles only when a key exists, for EPS estimates alone.
@@ -2790,10 +2980,9 @@ async def stock_earnings(symbol: str) -> dict[str, Any]:
         "latest_quarter": fv_data.get("latest_quarter"),
         "latest_eps_actual": fv_data.get("latest_eps_actual"),
         "latest_eps_estimate": fv_data.get("latest_eps_estimate"),
-        "quarterly": fv_data.get("quarterly") or [],
-        "annual": fv_data.get("annual") or [],
-        "revisions": fv_data.get("revisions") or [],
-        "price_reactions": fv_data.get("price_reactions") or [],
+        "table_selection": _paged_earnings(
+            fv_data, sections=sections, page=page, page_size=page_size,
+        ),
         "date_comparison": comparison,
         # Equibles's numeric ``dimAnalystCount`` is the only EPS-estimate
         # contributor count published here. It is single-source, keyed by the
@@ -2804,6 +2993,12 @@ async def stock_earnings(symbol: str) -> dict[str, Any]:
         "declined_comparisons": eq_reconciled["declined_comparisons"],
         "resolutions": resolved["resolutions"],
     }
+    data.update(data.pop("table_selection"))
+    requested_sections = {
+        item.strip().lower() for item in (sections or "").split(",") if item.strip()
+    }
+    if "fundamental_series" in requested_sections:
+        data["fundamental_series"] = fv_data.get("fundamental_series")
     data.update(eq_reconciled["data"])
     sources = {
         TRADINGVIEW: "scanner.tradingview.com earnings calendar",
@@ -2818,9 +3013,9 @@ async def stock_earnings(symbol: str) -> dict[str, Any]:
         sources=sources,
         extra={"earnings": data},
         data=data,
-        health_warn=MONITOR.warnings_for(providers_in(pair) or ALL_PROVIDERS),
+        health_warn=MONITOR.warnings_for(pair.asked),
         degraded=any(
-            issue["provider"] in providers_in(pair) for issue in MONITOR.issues()
+            issue["provider"] in pair.asked for issue in MONITOR.issues()
         ),
     )
     result.setdefault("fields", {}).update(eq_reconciled["fields"])
@@ -3287,9 +3482,9 @@ async def stock_extended_hours(symbol: str) -> dict[str, Any]:
                 supplied=overnight_readings,
             )
         } if overnight_source else {},
-        health_warn=MONITOR.warnings_for(providers_in(pair) or ALL_PROVIDERS),
+        health_warn=MONITOR.warnings_for(pair.asked),
         degraded=any(
-            issue["provider"] in providers_in(pair) for issue in MONITOR.issues()
+            issue["provider"] in pair.asked for issue in MONITOR.issues()
         ),
     )
 
@@ -3317,8 +3512,9 @@ async def technical_analysis(
         timeframe: ``5m``, ``15m``, ``1h``, ``4h``, ``1D``, ``1W``, ``1M``.
 
     Returns:
-        Envelope whose ``data.analysis`` is the TradingView analysis and
-        ``data.cross_check`` holds the per-provider comparison.
+        Envelope whose ``data.analysis`` is the TradingView analysis or null
+        when that capability has no answer. ``data.cross_check`` holds the
+        per-provider comparison while independent quote legs may remain available.
     """
     resolved = await _symbols_for(symbol)
     ticker = strip_exchange(symbol).upper()
@@ -3355,6 +3551,20 @@ async def technical_analysis(
     pair = await ask(tv_call, fv_call, yh_call)
 
     analysis = pair.tv.payload or {}
+    analysis_unavailable = (
+        not analysis.get("price_data") and not analysis.get("indicators")
+    )
+    if pair.tv.ok and analysis_unavailable:
+        # Cross-check quote legs may remain available, but they are not a
+        # TradingView technical-analysis answer. Never publish an empty object
+        # as though that capability succeeded.
+        pair.tv.ok = False
+        pair.tv.value = None
+        pair.tv.error = {
+            "provider": TRADINGVIEW,
+            "code": "NO_DATA",
+            "message": "TradingView returned no technical analysis",
+        }
     fv_quote = pair.fv.payload or {}
     fv_numeric = fv_quote.get("snapshot_numeric") or {}
     yh = pair.yh.payload or {}
@@ -3433,7 +3643,8 @@ async def technical_analysis(
         "symbol": ticker,
         "exchange": exchange,
         "timeframe": timeframe,
-        "analysis": analysis,
+        "analysis": None if analysis_unavailable else analysis,
+        "analysis_available": not analysis_unavailable,
         "finviz_snapshot": fv_numeric,
         "yahoo_quote": {
             "price": yh.get("price"),
@@ -3453,9 +3664,9 @@ async def technical_analysis(
         },
         extra={"technical_analysis": data},
         data=data,
-        health_warn=MONITOR.warnings_for(providers_in(pair) or ALL_PROVIDERS),
+        health_warn=MONITOR.warnings_for(pair.asked),
         degraded=any(
-            issue["provider"] in providers_in(pair) for issue in MONITOR.issues()
+            issue["provider"] in pair.asked for issue in MONITOR.issues()
         ),
     )
 

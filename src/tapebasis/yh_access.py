@@ -356,13 +356,31 @@ async def quote(symbol: str) -> dict[str, Any]:
     return _format_quote(symbol, _first_result(payload))
 
 
+_BACKTEST_PERIODS = {
+    "1mo": "1mo", "3mo": "3mo", "6mo": "6mo", "1y": "1y", "2y": "2y",
+    "1m": "1mo", "3m": "3mo", "6m": "6mo",
+}
+
+
+def history_period(period: str) -> str:
+    """Return one accepted lookback from its month shorthand or explicit name."""
+    value = str(period).strip().lower()
+    if value not in _BACKTEST_PERIODS:
+        raise ValueError(
+            f"Invalid period {period!r}. Choose: 1mo, 3mo, 6mo, 1y, 2y "
+            "(month aliases: 1m, 3m, 6m)"
+        )
+    return _BACKTEST_PERIODS[value]
+
+
 async def history(
     symbol: str,
     *,
     period: str = "1y",
     interval: str = "1d",
 ) -> dict[str, Any]:
-    """OHLCV history for one symbol."""
+    """OHLCV history for one symbol and a validated provider-native lookback."""
+    period = history_period(period)
     payload = await _get(
         f"{_CHART}/{symbol}",
         params={
@@ -453,7 +471,7 @@ async def market_snapshot() -> dict[str, Any]:
 
 
 #: The index symbols the ``market_indices`` tool compares, keyed to the
-#: canonical short name the other two providers use.
+#: canonical short name the other provider feeds use.
 #: Canonical index name -> the Yahoo chart-API symbol that carries it.
 #: Derived from the instrument registry, restricted to the documented snapshot
 #: list, so the Yahoo spellings of the indices live in one place only

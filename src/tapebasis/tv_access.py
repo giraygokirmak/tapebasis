@@ -52,7 +52,17 @@ _PRICE_COLUMNS = (
 
 
 def _raise_provider_error(exc: BaseException, context: str) -> None:
+    if isinstance(exc, (ProviderError, NoDataError)):
+        raise exc
     if isinstance(exc, native.SymbolNotFound):
+        refusal = str(exc).lower()
+        if "invalid symbol" in refusal or "resolve error" in refusal:
+            raise ProviderError(
+                PROVIDER,
+                f"{context}: TradingView refused the chart symbol; this response is "
+                "ambiguous between an unknown instrument and IP-scoped throttling",
+                code="UPSTREAM_RATE_LIMIT",
+            ) from exc
         raise NoDataError(PROVIDER, str(exc)) from exc
     if isinstance(exc, (RateLimited, RateLimitError)):
         raise ProviderError(
@@ -190,9 +200,38 @@ async def technical_analysis(
 ) -> dict[str, Any]:
     """TradingView's technical-analysis engine for one symbol."""
     try:
-        return await blocking_pool.run(
+        result = await blocking_pool.run(
             screener_service.analyze_coin, symbol, exchange=exchange, timeframe=timeframe
         )
+        if not isinstance(result, dict):
+            raise ProviderError(
+                PROVIDER, "technical analysis returned a non-object payload",
+                code="SCHEMA_DRIFT",
+            )
+        if result.get("error"):
+            error = result["error"]
+            if isinstance(error, dict):
+                details = {
+                    key: value for key, value in error.items()
+                    if key not in {"code", "message"}
+                }
+                raise ProviderError(
+                    PROVIDER,
+                    str(error.get("message") or "TradingView technical analysis failed"),
+                    code=str(error.get("code") or "UPSTREAM_ERROR"),
+                    **details,
+                )
+            text = str(error)
+            if "no data" in text.lower() or "no indicator" in text.lower():
+                raise NoDataError(PROVIDER, text)
+            raise ProviderError(
+                PROVIDER, f"technical analysis failed: {text}", code="UPSTREAM_ERROR"
+            )
+        if not result or not (result.get("price_data") or result.get("indicators")):
+            raise NoDataError(
+                PROVIDER, f"technical analysis returned no indicators for {symbol}"
+            )
+        return result
     except Exception as exc:  # noqa: BLE001
         _raise_provider_error(exc, "technical analysis")
 
@@ -201,8 +240,8 @@ async def news(symbol: str | None = None, *, limit: int = 20) -> dict[str, Any]:
     """Headlines from the provider's licensed news feed.
 
     Returns ``{"items": [...], "symbol": ...}``. Without
-    ``MARKETAUX_API_TOKEN`` the feed has nothing, which is reported as
-    ``NoDataError`` rather than as an empty success.
+    ``MARKETAUX_API_TOKEN`` the feed reports ``NOT_CONFIGURED`` under MARKETAUX
+    rather than presenting an empty successful feed.
     """
     from .providers.tradingview.core.services.marketaux_service import (
         fetch_news_summary,
@@ -213,10 +252,12 @@ async def news(symbol: str | None = None, *, limit: int = 20) -> dict[str, Any]:
         raise ProviderError(PROVIDER, "news feed returned a non-dict payload")
     if data.get("error"):
         if "not configured" in str(data["error"]).lower():
-            raise NoDataError(PROVIDER, str(data["error"]))
+            raise ProviderError(
+                "MARKETAUX", str(data["error"]), code="NOT_CONFIGURED"
+            )
         raise ProviderError(PROVIDER, f"news failed: {data['error']}", code="UPSTREAM_ERROR")
     if not data.get("items"):
-        raise NoDataError(PROVIDER, f"news feed has no headlines for {symbol}")
+        raise NoDataError("MARKETAUX", f"news feed has no headlines for {symbol}")
     return data
 
 
