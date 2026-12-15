@@ -12,8 +12,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends curl \
 
 WORKDIR /app
 
-# Copy only the distribution inputs. The installed package, not a checkout,
-# supplies the provider modules and other runtime resources.
+# Copy only the distribution inputs. Setuptools includes the coinlist text files
+# as package data; the installed package, not a checkout, supplies them at runtime.
 COPY pyproject.toml README.md LICENSE NOTICE ./
 COPY src/ ./src/
 
@@ -32,8 +32,8 @@ WORKDIR /app
 COPY --from=builder /usr/local/lib/python3.11/site-packages /usr/local/lib/python3.11/site-packages
 COPY --from=builder /usr/local/bin/tapebasis /usr/local/bin/tapebasis
 
-# Do not copy the checkout into runtime: credentials and local state must not
-# enter the image.
+# The installed package contains the coinlist text files. Do not copy the
+# checkout into runtime: credentials and local state must not enter the image.
 
 # eMudhra/emSign CA incident (Oct 2026): python base images built before the fix ship a pip and
 # certifi that still trust the compromised chain. Upgrade both before anything else touches PyPI.

@@ -7,7 +7,7 @@ is about to quote.
 
 Providers are first-class peers, asked in parallel:
 
-``TRADINGVIEW``  Retired compatibility label; no upstream access is attempted.
+``TRADINGVIEW``  TradingView's scanner and chart websocket.
 ``FINVIZ``       finviz.com HTML and JSON islands.
 ``YAHOO``        query1.finance.yahoo.com chart API.
 ``SA``           stockanalysis.com's consolidated quote API, US equities/ETFs.
@@ -159,8 +159,8 @@ PROVIDER_MEANING: dict[DataProvider, str] = {
         "separate axis: check `comparisons` for whether the readings match."
     ),
     DataProvider.TRADINGVIEW: (
-        "TRADINGVIEW is a retired compatibility label, not an available market-data "
-        "source. Disabled capabilities return NONE with NOT_ATTEMPTED instead."
+        "Data came from TRADINGVIEW only. The other providers did not supply "
+        "this field, so the value is single-source and NOT corroborated."
     ),
     DataProvider.FINVIZ: (
         "Data came from FINVIZ only. The other providers did not supply this "
@@ -230,8 +230,9 @@ class ProviderError(Exception):
 
 #: The codes the reconciliation and access layers emit themselves, so a client
 #: can branch on a value that is stated here rather than discovered by
-#: experiment. The Finviz service layer carries its own ``ErrorCode`` enum;
-#: those values pass through unchanged and are a superset of this list.
+#: experiment. The provider service layers carry their own ``ErrorCode`` enums
+#: (:mod:`tapebasis.providers.finviz.core.errors` and the TradingView one); those
+#: values pass through unchanged and are a superset of this list.
 #:
 #: ``TIMEOUT`` and ``UPSTREAM_TIMEOUT`` are deliberately distinct: the first is
 #: this server's own deadline expiring on a paced leg (Bloomberg's page path), so

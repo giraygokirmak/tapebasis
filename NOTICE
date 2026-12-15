@@ -1,56 +1,109 @@
-Tapebasis
+tapebasis
+==============
 Copyright (c) 2026 Giray Gokirmak
 
-Tapebasis is free software licensed under the MIT License. See LICENSE for the
-complete license text. This notice identifies attributes and upstream services;
-it does not replace their terms or grant rights in their data.
+This project is MIT-licensed (see LICENSE). It vendors code from upstream
+open-source projects, whose licenses and attributions are reproduced below.
 
-Runtime provider access
-----------------------
-General market tools fetch public data from:
-  * Finviz (https://finviz.com/)
-  * Yahoo Finance (https://finance.yahoo.com/)
-  * StockAnalysis (https://stockanalysis.com/)
-  * Investing.com (https://www.investing.com/)
-  * Bloomberg (https://www.bloomberg.com/)
+--------------------------------------------------------------------------------
+1. src/tapebasis/providers/tradingview/
+--------------------------------------------------------------------------------
+Vendored from:  https://github.com/atilaahmettaner/tradingview-mcp
+                (via the fork https://github.com/giraygokirmak/tradingview-mcp,
+                commit 418f0c7c7d72d17ef10b021f97ccdd7f9e18264a)
 
-Tools prefixed `equibles_`, the Equibles price-history and option-chain
-capabilities, and attributed opt-in Equibles adapters use authenticated
-Equibles APIs. They require their own authorization and do not substitute
-Equibles data for another provider's observation. Authenticated Equibles
-access is preserved.
+Modifications:  package namespace rewritten to
+                tapebasis.providers.tradingview.*; the optional proxy layer
+                (proxy_manager and all PROXY_* environment handling) was
+                removed; the upstream server entrypoint (MCP tool
+                registrations, server.py) was NOT vendored: this repository
+                provides its own tool layer. Native scanner requests use an
+                httpx transport added by this repository. The retained core
+                services and bundled coinlists retain their upstream origin;
+                other service changes identify their provider boundaries
+                explicitly.
+
+Upstream license:
+
+    MIT License
+
+    Copyright (c) 2025 Ahmet Taner Atila
+
+    Permission is hereby granted, free of charge, to any person obtaining a copy
+    of this software and associated documentation files (the "Software"), to deal
+    in the Software without restriction, including without limitation the rights
+    to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+    copies of the Software, and to permit persons to whom the Software is
+    furnished to do so, subject to the following conditions:
+
+    The above copyright notice and this permission notice shall be included in
+    all copies or substantial portions of the Software.
+
+    THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+    IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+    FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+    AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+    LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
+    FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS
+    IN THE SOFTWARE.
+
+The bundled exchange symbol lists in
+src/tapebasis/providers/tradingview/coinlist/ are part of that upstream
+project and carry the same license.
+
+--------------------------------------------------------------------------------
+2. src/tapebasis/providers/finviz/
+--------------------------------------------------------------------------------
+Vendored from:  https://github.com/giraygokirmak/finviz-mcp
+                (commit 0f9e5defd44f88c7ece254c0c2e07372b75fb06c)
+
+Modifications:  package namespace rewritten to
+                tapebasis.providers.finviz.*; the optional proxy layer
+                (proxy_manager and all PROXY_* environment handling) was
+                removed; the upstream server entrypoint (MCP tool
+                registrations, server.py) was NOT vendored: this repository
+                provides its own tool layer. The upstream core/ services are
+                used as-is.
+
+Upstream license:
+
+    MIT License
+
+    Copyright (c) 2026 Giray Gokirmak
+
+    (full text as in LICENSE above)
+
+--------------------------------------------------------------------------------
+3. Third-party runtime dependencies
+--------------------------------------------------------------------------------
+Runtime dependencies (mcp[cli], httpx, curl_cffi, websocket-client,
+tradingview-ta, tomli on Python 3.10 and vaderSentiment) are not vendored;
+they are installed from PyPI under their own licenses. tradingview-ta brings its
+own requests dependency. The retired tradingview-screener distribution is
+neither declared nor used at runtime. Direct Marketaux access keeps the exact
+MARKETAUX provider label and direct CoinGecko access keeps COINGECKO.
+Authenticated Equibles access preserves its separate API authorization.
+
+vaderSentiment (MIT, https://github.com/cjhutto/vaderSentiment) ships the
+VADER sentiment lexicon used by tapebasis/sentiment.py for local,
+token-free headline scoring. That module adds its own financial vocabulary on
+top; the base lexicon and scoring algorithm are VADER's.
+
+Provider access remains separately attributed. General market tools fetch
+public data from TradingView, Finviz, Yahoo Finance, StockAnalysis,
+Investing.com and Bloomberg. Tools prefixed `equibles_`, Equibles
+price-history and option-chain capabilities, and attributed opt-in Equibles
+adapters use authenticated Equibles APIs. They require their own authorization
+and do not substitute Equibles data for another provider's observation.
 
 Direct Marketaux access is used only when its API token is configured and is
 identified by the exact provider label MARKETAUX. Direct CoinGecko access is
 identified by the exact provider label COINGECKO. Local VADER scoring of
 Finviz headlines is attributed to FINVIZ.
 
-No TradingView dependency, scanner, page, websocket, symbol search or data
-feed is included or used. Legacy TradingView tool names are local disabled
-compatibility handlers only. They are not evidence of an upstream request or
-affiliation with TradingView.
-
-Surviving vendored code and dependency notices
----------------------------------------------
-src/tapebasis/providers/finviz/ retains code vendored from
-https://github.com/giraygokirmak/finviz-mcp at commit
-0f9e5defd44f88c7ece254c0c2e07372b75fb06c. Its package namespace was rewritten
-to tapebasis.providers.finviz.*, its optional proxy layer was removed, and the
-upstream MCP server entrypoint was not vendored. The retained code is MIT
-licensed, Copyright (c) 2026 Giray Gokirmak. The complete license is in LICENSE.
-
-vaderSentiment is MIT licensed (https://github.com/cjhutto/vaderSentiment).
-Its packaged VADER sentiment lexicon supports the local, token-free headline
-scoring in tapebasis/sentiment.py, which adds its own financial vocabulary.
-The lexicon and scoring algorithm are VADER's; local Finviz/VADER sentiment
-observations retain the exact FINVIZ provider label, not a Marketaux label.
-
-Runtime distribution metadata declares only the HTTP, MCP, TLS and sentiment
-dependencies used by the retained code: curl_cffi, httpx, mcp[cli], tomli on
-Python 3.10 and vaderSentiment. Dependencies are installed from PyPI
-under their own licenses. Development dependencies are optional test and
-packaging checks. No TradingView client or scanner package is declared or bundled.
-
-Industry classifications and market data remain the property of their
-respective owners. Upstream names are used for attribution only. All service
-use remains subject to the applicable upstream terms and authorization.
+TradingView, Finviz, Yahoo Finance, StockAnalysis, Investing.com, Bloomberg,
+Marketaux and CoinGecko are trademarks of their respective owners. This
+project is not affiliated with or endorsed by any of them. It reads publicly
+accessible endpoints that they operate; you are responsible for complying with
+their terms of service and rate limits. Industry classifications and market
+data remain the property of their respective owners.

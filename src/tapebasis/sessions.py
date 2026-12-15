@@ -163,18 +163,42 @@ def _number(value: Any) -> float | None:
     return number if math.isfinite(number) else None
 
 
+def _baseline(price: Any, change_percent: Any) -> float | None:
+    """The close a print's own percent change was computed against.
+
+    Recovered as ``price / (1 + change/100)``, which is exact rather than
+    approximate: it is the number the provider itself divided by, so no extra
+    request is needed to learn the baseline a print is measured against.
+
+    Args:
+        price: The print.
+        change_percent: That print's own change, in percent.
+
+    Returns:
+        The implied reference close, or ``None`` when either input is missing or
+        the change is exactly -100 (a total loss has no recoverable base).
+    """
+    number = _number(price)
+    change = _number(change_percent)
+    if number is None or change is None or change == -100:
+        return None
+    return number / (1 + change / 100)
+
+
 def live_print(provider: str, payload: dict[str, Any]) -> dict[str, Any]:
     """The live price one provider's shaped quote carries, with its session.
 
-    Each active provider publishes the current print under a different name and
-    may leave the plain ``price`` field holding the regular session's value.
-    Reading a regular print as live while a provider also supplies a separately
-    timestamped extended print would leave a quote behind the market while the
-    response still claimed to be current.
+    Each provider publishes the current print under a different name and
+    leaves the plain ``price``/``close`` field holding the regular session's
+    value. TradingView is the clearest case: its scanner ``close`` is the
+    primary feed's last trade, which stops moving the moment pre-market
+    trading starts on another venue, while its own ``premarket_close`` keeps
+    streaming. Reading ``close`` as the price is what let a quote sit hours
+    behind the market while the response still claimed to be current.
 
     Args:
         provider: The provider label, as :mod:`tapebasis.providers_state` uses
-            it (``FINVIZ``, ``YAHOO``, ``SA``, ``INVESTING``,
+            it (``TRADINGVIEW``, ``FINVIZ``, ``YAHOO``, ``SA``, ``INVESTING``,
             ``BLOOMBERG``).
         payload: That provider's shaped quote.
 
@@ -186,6 +210,8 @@ def live_print(provider: str, payload: dict[str, Any]) -> dict[str, Any]:
         provider field the number was read from, so the provenance is auditable
         rather than implied.
     """
+    if provider == "TRADINGVIEW":
+        return _tradingview(payload)
     if provider == "FINVIZ":
         return _finviz(payload)
     if provider == "YAHOO":
@@ -233,8 +259,10 @@ def _pack(
     }
 
 
-#: Shared provider session labels mapped to the public session vocabulary.
-#: Exported for the tool layer's already normalised active-provider rows.
+#: TradingView's ``current_session`` value to our session name. The scanner
+#: spells the regular session ``market``; the quote socket spells the overnight
+#: window ``out_of_session``. Exported because the tool layer maps the same
+#: labels when it has already normalised a provider's row itself.
 SESSION_NAMES: dict[str, str] = {
     "premarket": PRE_MARKET,
     "pre": PRE_MARKET,
@@ -247,6 +275,61 @@ SESSION_NAMES: dict[str, str] = {
     "out_of_session": OVERNIGHT,
     "overnight": OVERNIGHT,
 }
+
+_TV_SESSIONS = SESSION_NAMES
+
+
+def _tradingview(payload: dict[str, Any]) -> dict[str, Any]:
+    """TradingView: the session the scanner names, and that session's print.
+
+    The scanner states which session it is in (``current_session``) and carries
+    one field per extended session. When it says ``pre_market``, ``close`` is
+    not the pre-market print, so ``premarket_close`` is the number that answers
+    "what is the price". The scanner sends no print time for those extended
+    fields, so that value is returned untimestamped rather than being stamped
+    with ``update_time``: ``update_time`` is when the row was refreshed, and
+    using it as a print time is exactly the mistake that made a stale price
+    look like the newest one.
+
+    The reference close is the close each print's own change was computed
+    against, recovered from that print's arithmetic: ``price / (1 + change/100)``.
+    It is **not** interchangeable between branches. The regular ``close`` is a
+    regular-session print and its ``change`` is measured against the prior
+    session's close, while ``premarket_close``/``postmarket_close`` are extended
+    prints and their changes are measured against the last regular close. Those
+    are different reference sessions by construction, so a branch derives from
+    its own change and never reuses another branch's baseline. Measured on a live
+    pre-market session, the extended branch's arithmetic reproduced the official
+    previous close exactly, while reusing the regular branch's baseline was off
+    by the whole of the regular move.
+    """
+    session = _TV_SESSIONS.get(str(payload.get("current_session") or "").lower())
+    regular_close = _number(payload.get("close"))
+    change = _number(payload.get("change"))
+    stamp = payload.get("update_time")
+    if session == PRE_MARKET and _number(payload.get("premarket_close")) is not None:
+        live_change = _number(payload.get("premarket_change"))
+        return _pack(
+            payload.get("premarket_close"), stamp, PRE_MARKET, "premarket_close",
+            reference_close=_baseline(payload.get("premarket_close"), live_change),
+            change_percent=live_change,
+        )
+    if session == POST_MARKET and _number(payload.get("postmarket_close")) is not None:
+        live_change = _number(payload.get("postmarket_change"))
+        return _pack(
+            payload.get("postmarket_close"), stamp, POST_MARKET, "postmarket_close",
+            reference_close=_baseline(payload.get("postmarket_close"), live_change),
+            change_percent=live_change,
+        )
+    # ``close`` is the regular feed's last trade, so it is a regular-session
+    # print whenever it is served. Labelling it with the scanner's current
+    # session would call a regular print pre-market just because the symbol has
+    # no extended print yet, which is the same conflation one step over.
+    return _pack(
+        regular_close, stamp, REGULAR, "close",
+        reference_close=_baseline(regular_close, change),
+        change_percent=change,
+    )
 
 
 def _finviz(payload: dict[str, Any]) -> dict[str, Any]:

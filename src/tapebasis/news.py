@@ -385,7 +385,7 @@ async def fetch_news(
         "did_not_answer": [
             provider for provider in news_asked if provider not in news_answered
         ],
-        "coverage": block["data_provider"],
+        "coverage": provider_from_answered(news_answered, news_asked).value,
     }
     return {
         "ticker": ticker,

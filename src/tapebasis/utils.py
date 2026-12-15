@@ -8,7 +8,7 @@ _SUFFIXES = {"K": 1e3, "M": 1e6, "B": 1e9, "T": 1e12}
 #: The one browser identity this server presents to every upstream.
 #:
 #: It lives here rather than beside any single provider because every leg sends
-#: the same string: Finviz's HTML and
+#: the same string: TradingView's scanner and symbol search, Finviz's HTML and
 #: JSON routes, Yahoo's chart API, StockAnalysis's quote API and the health
 #: probes. Seven copies of the literal had already drifted apart (six on one
 #: Chrome version, one on an older one), so refreshing the version was a

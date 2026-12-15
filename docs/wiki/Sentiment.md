@@ -1,12 +1,11 @@
 # Sentiment
 
 `market_sentiment` and the sentiment leg of `combined_analysis` have two backends, chosen at
-runtime. **Local scoring requires no API key; direct Marketaux requires its own token.** Neither backend
-contacts a retired provider.
+runtime. The local Finviz path requires no API key; the licensed Marketaux path requires its token.
 
 | Condition | Backend | `data_provider` |
 | --- | --- | --- |
-| `MARKETAUX_API_TOKEN` set and usable | Direct Marketaux entity sentiment (licensed) | `MARKETAUX` |
+| `MARKETAUX_API_TOKEN` set and usable | Marketaux entity sentiment (licensed) | `MARKETAUX` |
 | no token, or Marketaux rejected / quota exhausted / outage | Finviz headlines scored locally (VADER) | `FINVIZ` |
 | neither available | labelled empty payload, `sentiment_score: null`, `sentiment_label: Unavailable` | `NONE` |
 
@@ -15,19 +14,19 @@ says which one did: `provider`, `scoring`, and the envelope's `data_provider`.
 
 ## Why the labels differ
 
-The local path scores **Finviz headlines**. The headlines are Finviz's; only the scoring is ours.
-Labelling that response as anything other than `FINVIZ` would claim provenance the data does not have: the exact
+The local path scores **Finviz headlines**. The numbers are Finviz's; only the scoring is ours.
+Labelling that response `TRADINGVIEW` would claim a provenance the data does not have: the exact
 mislabelling this server exists to prevent. So the local path is `FINVIZ`, and
-`sources.FINVIZ` reads `"Finviz headlines scored locally (VADER)"`.
+`sources.FINVIZ` reads `"Finviz headlines scored locally (VADER)"`. The licensed path does not pass
+through TradingView either: `sources.MARKETAUX` reads `"Direct Marketaux API entity sentiment"`, and
+both its `data_provider` and sentiment-field source are `MARKETAUX`.
 
 `data.news` is a sibling payload, not the score: it merges the latest-10
 stories from Marketaux, Finviz and Yahoo, records per-story `providers`,
 `provider_count` and `consensus`, and sorts newest-first. When Finviz
 headlines themselves are unavailable `sentiment_score` becomes `null`,
-`sentiment_label` becomes `Unavailable` and `data_provider` becomes `NONE`.
-The news block still carries whichever feeds actually answered. Every unavailable payload field keeps
-`source: NONE`, with empty `supplied` and `compared` lists: `NONE` is a coverage state, not a provider
-that supplied a neutral observation.
+`sentiment_label` becomes `Unavailable` on the local Finviz path and `data_provider` becomes `NONE`.
+The news block still carries whichever feeds actually answered.
 
 Sentiment is single-source by nature. There is nothing to cross-check a sentiment score against, and
 inventing a second opinion would not make it corroborated. The label names whichever feed supplied
@@ -89,7 +88,7 @@ is diagnosable without being an error (falling back is normal when no token is c
 
 ## Marketaux (optional, licensed)
 
-Setting `MARKETAUX_API_TOKEN` enables direct `MARKETAUX` news and sentiment:
+Setting `MARKETAUX_API_TOKEN` upgrades both news and sentiment:
 
 - `stock_news` gains another feed: licensed article text, publishers and real URLs.
 - `market_sentiment` uses Marketaux's own entity sentiment scores instead of local scoring.
@@ -109,20 +108,21 @@ whatever real stories exist. With no Marketaux token only Finviz and Yahoo
 contribute. With a token, the free plan's cap of three Marketaux articles means
 that feed alone usually cannot supply ten; Finviz and Yahoo still contribute
 their real articles, and a shortfall is reported rather than padded. A missing token returns a
-`NOT_CONFIGURED` error attributed to `MARKETAUX`, not to another news feed; an
+`NOT_CONFIGURED` error attributed to `MARKETAUX`, not `NO_DATA` misattributed to TradingView; an
+
 unidentifiable symbol returns `INVALID_TICKER`. Neither request failure creates a health-monitor claim.
 Local
 scoring over Finviz headlines has no Marketaux cap.
 
-Direct Marketaux requests use its service's own daily-budget and cache controls. The shared
-`ProviderLimiter` registry covers the market-comparison providers and Equibles, not Marketaux or
-CoinGecko; disabled compatibility calls create no limiter state.
+Direct Marketaux uses synchronous `urllib.request` with its own four-hour cache, stale-on-failure
+policy and daily budget. It is not a `ProviderLimiter` caller: its daily quota is the binding
+constraint rather than the price providers' shared pacing and cooldown discipline.
 
 ## Environment
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
-| `MARKETAUX_API_TOKEN` | - | Optional. Enables direct Marketaux news + entity sentiment |
+| `MARKETAUX_API_TOKEN` | - | Optional. Enables licensed news + entity sentiment |
 | `MARKETAUX_DAILY_BUDGET` | `90` | Request cap per day |
 
 No variable is required for local scoring.

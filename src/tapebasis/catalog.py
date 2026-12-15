@@ -7,21 +7,11 @@ nature, and for the multi-source ones, exactly which fields are compared.
 Most rows are plain data; grouped Equibles rows reuse its local frozen route
 catalogue without importing a provider client or making an upstream request.
 
-``providers`` is the *possible* provider set for an active tool, not the
-outcome of any particular call: an individual response can degrade to fewer
-providers if some fail. Disabled compatibility rows declare NONE instead. The
-per-call truth is always in the response's ``data_provider``, and
-``providers_answered`` names exactly which providers contributed.
+``providers`` is the *possible* provider set for the tool, not the outcome of
+any particular call: an individual response can degrade to fewer providers if
+some fail. The per-call truth is always in the response's ``data_provider``,
+and ``providers_answered`` names exactly which providers contributed.
 """
-
-# Compatibility results for retired TradingView handlers. These values describe
-# the local response, not a request to an upstream provider.
-TRADINGVIEW_STATUS = "TRADINGVIEW"
-TRADINGVIEW_NOT_ATTEMPTED = "NOT_ATTEMPTED"
-TRADINGVIEW_RETIREMENT = (
-    "TradingView access is retired. This handler is local-only and does not "
-    "attempt a scanner, page, symbol search, websocket or data feed."
-)
 
 TOOL_CATALOG: tuple[dict[str, object], ...] = (
     # Grouped family entries are inserted after this tuple is built.
@@ -32,27 +22,60 @@ TOOL_CATALOG: tuple[dict[str, object], ...] = (
         "providers": "ALL",
         "comparison": (
             "price, change %, previous close, volume, session open/high/low, "
-            "52-week high/low, market cap status, P/E and RSI(14) when independently supplied"
+            "52-week high/low, market cap (structurally not_comparable), P/E, RSI(14), "
+            "average analyst target (TradingView and Finviz only)"
         ),
         "notes": (
-            "Finviz, Yahoo Finance, StockAnalysis, Investing.com and Bloomberg "
-            "are asked natively in parallel when they carry the instrument. "
-            "No TradingView scanner or data feed is attempted. Each compared field "
-            "resolves to one value from the newest eligible print, with every "
-            "original retained in comparisons and its source named in fields. "
-            "Bloomberg delay and incompatible session clocks produce not_comparable "
-            "rather than a claimed disagreement. StockAnalysis covers US equities "
-            "and ETFs only and shares Yahoo's consolidated tape, so that agreement "
-            "is weak corroboration. Investing accepts only exact, verified equity "
-            "or ETF identities, keeps its extended timestamps separate and never "
-            "treats lastClose as previous_close. Its analyst and technical extras "
-            "stay INVESTING single-source and do not enter another population. "
-            "Finviz-only snapshots, profile, peers, after-hours, income breakdown "
-            "and analyst observations retain their own labels; they are not "
-            "presented as a replacement for retired analyst coverage. Every "
-            "provider's resolution is recorded and no-symbol boundaries are "
-            "NOT_ATTEMPTED, not failures. FX day changes are not compared because "
-            "spot FX has no single official previous close."
+            "TradingView's scanner, Finviz's quote page, Yahoo's chart API, "
+            "StockAnalysis's quote API, Investing.com's native search and verified "
+            "quote page, and Bloomberg's quote page are each asked natively in "
+            "parallel, no provider proxies another. Each compared field "
+            "resolves to ONE value: the reading "
+            "from whichever provider printed more recently (see `freshness`); every "
+            "original stays in `comparisons`. Ties fall back to Finviz, then "
+            "TradingView, then Yahoo, then StockAnalysis, then Investing.com, then "
+            "Bloomberg. Finviz-only "
+            "fields (the 84-field "
+            "snapshot, profile, peers, after-hours, and the income/segment breakdown) "
+            "ride along labelled per field in `fields` (`fields.<field>.source` names the "
+            "provider). The income breakdown is a JSON "
+            "island on the same quote page, so it costs no extra request; its statement "
+            "amounts are scaled to absolute currency units (`statement.scale_applied` "
+            "states the factor) so they share one unit with the segment axes, and "
+            "`statement.currency` / `axes.*.unit` plus `axes.*.converted` say whether "
+            "finviz converted them. Symbols are resolved per provider, so XAUUSD becomes "
+            "OANDA:XAUUSD for TradingView, EURUSD:CUR for Bloomberg, and Finviz and "
+            "StockAnalysis are told "
+            "they do not carry it; see `resolutions`. A price or day change is only "
+            "compared when the prints are within 15 minutes and share a US/Eastern "
+            "session date; otherwise the field is reported as not cross-checked. "
+            "Bloomberg's equity prints are 15 minutes delayed, so it often lands in "
+            "`not_comparable` rather than in the agreement count: that is the delay "
+            "being stated, not a provider fault. Invalid pairs keep match=null and a "
+            "reason; a resolved empty response is NO_DATA, not NOT_ATTEMPTED. The "
+            "positive agreement notice requires an actual agreeing pair. StockAnalysis "
+            "covers US equities and ETFs only and its quote surface is the same "
+            "consolidated tape Yahoo serves, "
+            "so agreement between those two is weak corroboration rather than two "
+            "independent witnesses. Investing supports equity and ETF quotes only; "
+            "native search and the page must agree on instrument id, symbol, exchange, "
+            "currency, class and path, while ambiguity and unsupported classes are "
+            "rejected. Its lastClose is never previous_close, and regular and extended "
+            "prints keep separate epoch-ms timestamps. Investing market_cap is always "
+            "not_comparable because share-count bases and dates can differ; pe_ratio "
+            "uses the ordinary comparison. Its analyst and daily technical extras stay "
+            "single-source and their counts are never added to another population. The "
+            "average analyst target is checked between "
+            "TradingView and Finviz at 0.1 % tolerance. Top-level `analyst_targets` "
+            "keeps their different populations separate: TradingView one-year "
+            "forecast and three-month rating counts, its target range and five "
+            "rating buckets, and Finviz distinct firms plus its visible-row "
+            "distribution. Finviz rating/target transitions and upside using only "
+            "its SSR lastClose stay auditable. These counts are not agreement or "
+            "consensus. An auxiliary forecast-page error does not change primary "
+            "quote coverage. "
+            "On FX the day change is never "
+            "compared: spot FX has no single official previous close."
         ),
     },
     {
@@ -84,28 +107,28 @@ TOOL_CATALOG: tuple[dict[str, object], ...] = (
     },
     {
         "name": "stock_screener",
-        "capability": "Finviz-native US equity screener",
-        "providers": "FINVIZ",
-        "comparison": "single-source Finviz screen; no cross-checked rows",
+        "capability": "US Finviz screen with native TradingView enrichment, or non-US native screen",
+        "providers": "TradingView + Finviz for US rows; TradingView alone outside the US",
+        "comparison": "per-ticker price on selected Finviz rows with a native TradingView quote",
         "notes": (
-            "Finviz alone filters, ranks and paginates the US-native universe. "
-            "finviz_filters is a native Finviz expression, not a TradingView query. "
-            "sort_by accepts market_cap, change, price, volume, dividend_yield or "
-            "ticker, descending except ticker. limit selects 1-200 returned rows "
-            "across consecutive native pages. country accepts america, us or usa; "
-            "a retired non-US country request returns TRADINGVIEW / NOT_ATTEMPTED "
-            "locally and adds no requested provider scope. No ranking is sent to "
-            "or fetched from another provider, and no agreement is inferred."
+            "For US equities, Finviz owns filtering, ordering and consecutive pagination. "
+            "TradingView enriches only those selected rows; it cannot replace their universe "
+            "or order. Outside the US, TradingView owns the country-specific screen and "
+            "finviz_filters is not applied. cross_checked_rows / agreeing_rows / "
+            "not_comparable_rows summarise the result. Finviz screener rows carry no print "
+            "time, so a row match cannot be proven and is reported as not_comparable. "
+            "Yahoo has no screener, so it is not asked."
         ),
     },
     {
         "name": "market_indices",
         "capability": "S&P 500, Dow, Nasdaq Composite, Russell 2000, VIX levels",
-        "providers": "FINVIZ, YAHOO",
-        "comparison": "index level (0.5% tolerance) across Finviz and Yahoo",
+        "providers": "ALL",
+        "comparison": "index level (0.5% tolerance) across every provider",
         "notes": (
-            "Finviz DJI/SPX/COMP and Yahoo ^GSPC/^DJI/^IXIC/^RUT/^VIX are mapped "
-            "to one canonical name before comparison. Levels are compared only between prints sharing a "
+            "TradingView SP:SPX / DJ:DJI / NASDAQ:IXIC / TVC:RUT / TVC:VIX, Finviz "
+            "DJI/SPX/COMP and Yahoo ^GSPC/^DJI/^IXIC/^RUT/^VIX are mapped to one canonical "
+            "name before comparison. Levels are compared only between prints sharing a "
             "US/Eastern session date, so a provider that has rolled into the next "
             "session is treated as newer, not wrong. Day-change % is reported from every "
             "provider but not compared: each derives it from a different reference close, "
@@ -121,10 +144,10 @@ TOOL_CATALOG: tuple[dict[str, object], ...] = (
             "Jaccard >= 0.55); duplicates_collapsed; pairwise shared"
         ),
         "notes": (
-            "Finviz supplies price reactions; Yahoo supplies its search feed. "
-            "Direct Marketaux access uses the exact MARKETAUX provider label and "
-            "requires MARKETAUX_API_TOKEN; without it that attempted leg is "
-            "NOT_CONFIGURED, not a successful answer, while other feeds still contribute. "
+            "Finviz supplies price reactions; Yahoo supplies its search feed; direct Marketaux "
+            "requires MARKETAUX_API_TOKEN and is not a TradingView adapter; without it that "
+            "attempted leg is NOT_CONFIGURED, not a successful answer, while other feeds still "
+            "contribute. "
             "Sorted by published_at; unknown timestamps last. Each item carries providers, "
             "provider_count, consensus (multi-provider corroboration, not editorial truth), "
             "consensus_kind, matching and headlines. Counts below 10 are real and shortfall_reason "
@@ -137,7 +160,8 @@ TOOL_CATALOG: tuple[dict[str, object], ...] = (
         "providers": "ALL",
         "comparison": "side, expiry and strike; volume, with open interest when both report it",
         "notes": (
-            "Finviz and Yahoo both publish chains. Yahoo zeroes open interest on same-day "
+            "Finviz and Yahoo both publish chains and their own source-labelled "
+            "underlying prices; TradingView contributes neither. Yahoo zeroes open interest on same-day "
             "expiries, so a 0-vs-N pair is counted separately, not as a conflict."
         ),
     },
@@ -145,40 +169,54 @@ TOOL_CATALOG: tuple[dict[str, object], ...] = (
         "name": "stock_earnings",
         "capability": "earnings dates, history and estimate revisions",
         "providers": "ALL",
-        "comparison": "upcoming release date from Yahoo plus Finviz reported-quarter history",
+        "comparison": "upcoming release date from TradingView or Yahoo",
         "notes": (
             "Finviz owns the reported-quarter tables; its earnings_date is the last "
             "*reported* timestamp, which is why it is returned separately from "
-            "next_earnings_date and is never a fallback for that upcoming date."
+            "next_earnings_date and is never a fallback for that upcoming date. When the "
+            "native scanner supplies recommendation_total, including zero, "
+            "tradingview_ratings preserves recommendation_mark and the native three-month "
+            "rating-analyst population: rating_buy_count (strong buy), "
+            "rating_overweight_count (buy/overweight), rating_hold_count, "
+            "rating_underweight_count (underweight/sell) and rating_sell_count (strong "
+            "sell), each with TRADINGVIEW field provenance. These observations, Finviz "
+            "rating firms and Equibles EPS-estimate contributors remain separate."
         ),
     },
     {
         "name": "stock_extended_hours",
         "capability": "pre-/post-market and overnight prices",
-        "providers": "FINVIZ, YAHOO, SA",
-        "comparison": "like-session pre/post prices; Yahoo-only overnight observation",
+        "providers": "ALL",
+        "comparison": "like-session pre/post and overnight price (0.5% tolerance)",
         "notes": (
-            "Finviz supplies the after-hours print on its quote page, Yahoo supplies "
-            "session windows and its overnight quote header, and StockAnalysis supplies "
-            "its extended-hours block. No TradingView scanner or socket is requested. "
-            "Every reading retains its session, print time, baseline and derived change. "
-            "Comparisons require compatible named sessions and usable timestamps; an "
-            "undated read does not invalidate another dated pair. Normalized overnight "
-            "changes use Yahoo's reference_close for the same occurrence. Last night's "
-            "closed print is explicitly not current."
+            "TradingView's scanner exposes premarket_close / postmarket_close (and their "
+            "session volumes), Finviz the after-hours print on the quote page, Yahoo "
+            "full session windows from 1-minute candles, and StockAnalysis an "
+            "extended-hours block next to its regular quote. Every reading stays in "
+            "`after_hours_readings` with its session, print time, baseline and derived "
+            "change; each pre/post block carries its `volume` when reported. Comparisons "
+            "require the same named window and a usable as_of_utc/price_timestamp from "
+            "both sides. An undated read affects only its own pairs, not another dated "
+            "pair. StockAnalysis's block is also served whole as "
+            "`stockanalysis_extended_hours`. TradingView's BOATS socket and Yahoo's "
+            "quote header separately supply overnight prints, retained under "
+            "overnight_readings. Normalized changes use Yahoo's reference_close for "
+            "the same overnight occurrence; TradingView's venue change stays separate "
+            "as reported_change and reported_change_percent. The selected block names "
+            "its source, compares only compatible prints, and keeps endpoint failures "
+            "in overnight_errors. Last night's closed print is not current."
         ),
     },
     {
         "name": "technical_analysis",
-        "capability": "independent Finviz and Yahoo readings with retired technical analysis",
-        "providers": "FINVIZ, YAHOO",
-        "comparison": "Finviz and Yahoo prices only when timestamps describe one observation",
+        "capability": "multi-indicator TA (RSI, MACD, EMA, Bollinger, ATR, ADX, structure)",
+        "providers": "ALL",
+        "comparison": "price, RSI(14), ATR(14), volume against Finviz and Yahoo",
         "notes": (
-            "Finviz snapshot fields and Yahoo quote fields remain available independently. "
-            "The derived analysis is null, analysis_available is false, and analysis_status "
-            "records TRADINGVIEW / NOT_ATTEMPTED with attempted=false. That retired "
-            "capability adds no upstream failure, requested scope or PARTIAL status. "
-            "No indicator stack, symbol search or fallback exchange request is attempted."
+            "TradingView computes the full indicator stack; Finviz's snapshot and Yahoo's "
+            "chart API independently confirm the headline readings in `cross_check`. The "
+            "TradingView call uses the resolved symbol and venue, then any symbol prefix, "
+            "with the caller exchange only as the final fallback."
         ),
     },
     # ── Finviz-only: served, labelled FINVIZ, explicitly single-source ───────
@@ -187,7 +225,7 @@ TOOL_CATALOG: tuple[dict[str, object], ...] = (
         "capability": "SEC filing history",
         "providers": "FINVIZ",
         "comparison": "single-source (Finviz SEC feed)",
-        "notes": "Only Finviz supplies this feed; the response says it is not cross-checked.",
+        "notes": "Neither TradingView nor Yahoo has a filing feed; every response says so.",
     },
     {
         "name": "stock_ownership",
@@ -204,7 +242,7 @@ TOOL_CATALOG: tuple[dict[str, object], ...] = (
         "capability": "peer-group companies",
         "providers": "FINVIZ",
         "comparison": "single-source",
-        "notes": "Only Finviz supplies a curated peer list in this server.",
+        "notes": "TradingView's scanner has no curated peer list and Yahoo has none either.",
     },
     {
         "name": "stock_why_moving",
@@ -223,7 +261,7 @@ TOOL_CATALOG: tuple[dict[str, object], ...] = (
         "capability": "rendered PNG candlestick chart",
         "providers": "FINVIZ",
         "comparison": "single-source",
-        "notes": "Finviz supplies the PNG; no other image source is requested.",
+        "notes": "TradingView builds charts as text analysis, not images.",
     },
     {
         "name": "stock_dilution",
@@ -243,7 +281,7 @@ TOOL_CATALOG: tuple[dict[str, object], ...] = (
         "capability": "Finviz screener filter catalogue",
         "providers": "FINVIZ",
         "comparison": "single-source",
-        "notes": "Finviz native filter vocabulary, for local discovery without an upstream request.",
+        "notes": "Finviz's proprietary filter vocabulary; TradingView uses different column names.",
     },
     # ── Equibles-only: isolated official REST data, never a merged quote ────
     {
@@ -377,93 +415,141 @@ TOOL_CATALOG: tuple[dict[str, object], ...] = (
             "fallback to another provider. Use stock_quote for a corroborated quote."
         ),
     },
-    # ── Yahoo, direct CoinGecko, and disabled local compatibility ─────────────
+    # ── TradingView-only: served, labelled TRADINGVIEW, single-source ────────
     {
         "name": "stock_backtest",
-        "capability": "Yahoo-only single-strategy backtest",
-        "providers": "YAHOO",
-        "comparison": "single-source strategy metrics on Yahoo OHLCV",
+        "capability": "single-strategy backtest",
+        "providers": "ALL",
+        "comparison": "return, win rate, trade count, drawdown and Sharpe across feeds",
         "notes": (
-            "The local strategy engine runs on Yahoo bars only. There is no second "
-            "history feed or claimed agreement. Every metric is labelled YAHOO."
+            "The strategy runs twice: once on TradingView's chart-websocket OHLCV and once "
+            "on Yahoo's chart-API OHLCV. The metric comparison says whether their feeds "
+            "support the same conclusion; `chosen_backtest` names whose numbers are shown. "
+            "Finviz has no history endpoint and is not asked."
         ),
     },
     {
         "name": "stock_backtest_compare",
-        "capability": "Yahoo-only strategy leaderboard for one symbol",
-        "providers": "YAHOO",
-        "comparison": "single-source ranking of local strategies on Yahoo OHLCV",
+        "capability": "strategy leaderboard for one symbol",
+        "providers": "ALL",
+        "comparison": "winning strategy on TradingView's bars vs Yahoo's bars",
         "notes": (
-            "All strategies run against the same Yahoo history. The winner is a "
-            "single-source result, not a comparison with a retired history feed."
+            "Both feeds are run through all nine strategies; `winner_comparison.agree` says "
+            "whether they picked the same winner."
         ),
     },
-    *(
-        {
-            "name": name,
-            "capability": f"Disabled compatibility: former {name} capability",
-            "providers": "NONE (local compatibility; TRADINGVIEW / NOT_ATTEMPTED)",
-            "comparison": "none: no upstream request is attempted",
-            "notes": TRADINGVIEW_RETIREMENT + (
-                " The response has data_provider=NONE, errors=[], the explicit "
-                "TRADINGVIEW / NOT_ATTEMPTED state under `tradingview`, and "
-                "provider_calls.not_attempted=['TRADINGVIEW']. It is outside "
-                "requested provider scope and never makes another independent "
-                "result PARTIAL."
-            ),
-        }
-        for name in (
-            "crypto_top_movers", "crypto_bollinger_scan", "crypto_volume_breakout",
-            "crypto_multi_timeframe", "crypto_multi_agent", "futures_market_overview",
-            "futures_top_movers", "futures_watchlist", "egx_market_overview",
-        )
-    ),
+    {
+        "name": "crypto_top_movers",
+        "capability": "crypto gainers/losers on an exchange",
+        "providers": "TRADINGVIEW",
+        "comparison": "single-source",
+        "notes": "Finviz does not cover crypto; Yahoo has no ranked exchange screen.",
+    },
+    {
+        "name": "crypto_bollinger_scan",
+        "capability": "Bollinger-band squeeze scan",
+        "providers": "TRADINGVIEW",
+        "comparison": "single-source",
+        "notes": "Finviz does not cover crypto.",
+    },
+    {
+        "name": "crypto_volume_breakout",
+        "capability": "volume + price breakout scan",
+        "providers": "TRADINGVIEW",
+        "comparison": "single-source",
+        "notes": "Finviz does not cover crypto.",
+    },
+    {
+        "name": "crypto_multi_timeframe",
+        "capability": "multi-timeframe crypto analysis",
+        "providers": "TRADINGVIEW",
+        "comparison": "single-source",
+        "notes": "Finviz does not cover crypto.",
+    },
+    {
+        "name": "crypto_multi_agent",
+        "capability": "multi-agent bull/bear debate",
+        "providers": "TRADINGVIEW",
+        "comparison": "single-source",
+        "notes": "Finviz does not cover crypto.",
+    },
+    {
+        "name": "futures_market_overview",
+        "capability": "futures overview by category",
+        "providers": "TRADINGVIEW",
+        "comparison": "single-source",
+        "notes": "Finviz does not cover futures.",
+    },
+    {
+        "name": "futures_top_movers",
+        "capability": "futures gainers/losers",
+        "providers": "TRADINGVIEW",
+        "comparison": "single-source",
+        "notes": "Finviz does not cover futures.",
+    },
+    {
+        "name": "futures_watchlist",
+        "capability": "curated futures watchlist with levels",
+        "providers": "TRADINGVIEW",
+        "comparison": "single-source",
+        "notes": "Finviz does not cover futures.",
+    },
     {
         "name": "market_snapshot",
-        "capability": "Yahoo-only global FX / crypto / index / ETF snapshot",
-        "providers": "YAHOO",
-        "comparison": "single-source Yahoo prices; no cross-provider agreement flag",
+        "capability": "global FX / crypto / index / ETF snapshot",
+        "providers": "ALL",
+        "comparison": "price per instrument across TradingView's scanner and Yahoo's chart API",
         "notes": (
-            "Yahoo supplies every group independently. The retired scanner is not "
-            "requested and no missing second-provider price is fabricated."
+            "Both providers are asked independently for the same groups; each row carries "
+            "`tradingview_price`, `yahoo_price` and an `agree` flag. Finviz has no "
+            "equivalent breadth and is not asked. Use market_indices for the Finviz-backed "
+            "index read."
         ),
     },
     {
         "name": "bitcoin_market_pulse",
-        "capability": "CoinGecko-only bitcoin trend and volatility pulse",
+        "capability": "bitcoin trend and volatility pulse",
         "providers": "COINGECKO",
         "comparison": "single-source direct CoinGecko market context",
-        "notes": (
-            "Direct CoinGecko supplies market context. The exact COINGECKO label "
-            "identifies the source; no TradingView data feed is used."
-        ),
+        "notes": "Direct api.coingecko.com access, never a TradingView alias or proxy.",
     },
     {
         "name": "market_sentiment",
         "capability": "news-based sentiment score",
-        "providers": "MARKETAUX for direct licensed sentiment, FINVIZ for local scoring",
-        "comparison": "single-source sentiment; separate news coverage",
-        "notes": (
-            "Direct Marketaux entity sentiment is labelled MARKETAUX when "
-            "MARKETAUX_API_TOKEN is set and usable. Otherwise Finviz headlines "
-            "are scored locally with VADER and labelled FINVIZ. Neither path calls "
-            "TradingView. A null score with NONE, not a neutral 0.0, reports no "
-            "available score. The shared news block retains its own contributors."
+        "providers": (
+            "FINVIZ for local sentiment, MARKETAUX for licensed sentiment; "
+            "news coverage is separate"
         ),
+        "comparison": "single-source sentiment; per-story provider corroboration only inside news",
+        "notes": (
+            "No API key required. Uses Marketaux entity sentiment when "
+            "MARKETAUX_API_TOKEN is set (then labelled MARKETAUX); otherwise "
+            "scores Finviz headlines locally with VADER + a finance lexicon and "
+            "labels the response FINVIZ, because the headlines are Finviz's. "
+            "Returns sentiment_score=null and data_provider=NONE rather than 0.0 "
+            "when nothing can be scored. data.news aggregates the latest 10 merged "
+            "stories with per-story consensus from every news-capable provider."
+        ),
+    },
+    {
+        "name": "egx_market_overview",
+        "capability": "Egyptian Exchange overview",
+        "providers": "TRADINGVIEW",
+        "comparison": "single-source",
+        "notes": "Finviz does not cover EGX.",
     },
     # ── Composite ───────────────────────────────────────────────────────────
     {
         "name": "combined_analysis",
-        "capability": "independent prices, sentiment and news with retired technical analysis",
+        "capability": "technical analysis + sentiment + news, price cross-checked",
         "providers": "ALL",
-        "comparison": "underlying price across Finviz and Yahoo; independent news and sentiment",
+        "comparison": "underlying price across TradingView, Finviz and Yahoo",
         "notes": (
-            "data.analysis is null and analyst_targets is an empty object. "
-            "unavailable_features explains both retired TRADINGVIEW / NOT_ATTEMPTED "
-            "capabilities without requesting them or counting them as provider scope. "
-            "Independent Finviz and Yahoo prices, direct MARKETAUX or FINVIZ sentiment "
-            "and merged news retain their own provenance and cannot become PARTIAL "
-            "merely because retired features are absent."
+            "The price leg is multi-source; the analysis and sentiment origin is "
+            "described in data and sentiment_source, not separate fields entries. "
+            "data.news uses the shared "
+            "merged feed (latest 10 unique stories, per-story consensus, "
+            "duplicates_collapsed) instead of a Marketaux-only leg."
         ),
     },
     # ── Ops ─────────────────────────────────────────────────────────────────
@@ -471,12 +557,13 @@ TOOL_CATALOG: tuple[dict[str, object], ...] = (
         "name": "tapebasis_health",
         "capability": "upstream schema-drift and availability monitor + rate-limit state",
         "providers": "ALL",
-        "comparison": "independent probes of every upstream endpoint",
+        "comparison": "independent configured probes of each supported upstream",
         "notes": (
-            "Monitors Finviz, Yahoo, StockAnalysis, Investing and local Equibles "
-            "configuration. Bloomberg has no network probe. TradingView is disabled "
-            "and has no probe, limiter or requested coverage. Attempted-provider "
-            "drift is surfaced without turning disabled compatibility into a failure."
+            "Runs in the background; drift is reported in attempted-provider tool responses. "
+            "TradingView, Finviz, Yahoo, StockAnalysis and Investing have native probes. "
+            "Bloomberg has no network probe, but its real failure circuit remains visible. "
+            "Equibles checks local configuration and remembered quota state without spending "
+            "an upstream request. `rate_limits` reports pacing and cooldown after a 429."
         ),
     },
     {
@@ -484,11 +571,7 @@ TOOL_CATALOG: tuple[dict[str, object], ...] = (
         "capability": "this catalogue",
         "providers": "ALL",
         "comparison": "n/a (local metadata, no upstream call)",
-        "notes": (
-            "Returns provider and compatibility metadata without spending requests. "
-            "Retired rows are local NONE responses with explicit TRADINGVIEW / "
-            "NOT_ATTEMPTED status, not possible upstream sources."
-        ),
+        "notes": "Returns this table so an agent can plan calls without spending requests.",
     },
 )
 

@@ -1,8 +1,12 @@
 """Per-provider request pacing, caching and back-pressure.
 
-Every upstream this server talks to is rate-limited by its owner. Yahoo is
-especially aggressive about it: ``query1.finance.yahoo.com`` starts answering
-``429 Too Many Requests`` after a short burst and can continue rejecting calls.
+Every upstream this server talks to is undocumented and rate-limited by its
+owner. Two of them are aggressive about it:
+
+* ``query1.finance.yahoo.com`` starts answering ``429 Too Many Requests`` after
+  a short burst and then stays angry for a while.
+* ``data.tradingview.com`` drops the chart websocket, or resolves symbols to
+  ``invalid symbol``, when connections arrive too fast from one IP.
 
 Retrying harder is the wrong reaction: it deepens the block. What actually
 helps, and what this module provides:
@@ -10,8 +14,8 @@ helps, and what this module provides:
 ``min_interval``   A hard floor between two requests to one provider, so a
                    fan-out over 30 tickers does not become a 30-request burst.
 ``max_inflight``   Bounds concurrent requests per provider.
-``cooldown``       A shared, exponentially growing pause after a rate-limit
-                   response. Every caller waits it out, so
+``cooldown``       A shared, exponentially growing pause after a ``429`` (or a
+                   websocket ``invalid symbol``). Every caller waits it out, so
                    one rate-limited request protects the whole process instead
                    of each caller discovering the block separately.
 ``cache``          A short TTL cache so repeat questions (a quote asked twice in
@@ -208,6 +212,12 @@ class RateLimitError(Exception):
 
 
 LIMITERS: dict[str, ProviderLimiter] = {
+    "TRADINGVIEW": ProviderLimiter(
+        provider="TRADINGVIEW",
+        min_interval=_env_float("TAPEBASIS_TV_MIN_INTERVAL", 0.5),
+        max_inflight=_env_int("TAPEBASIS_TV_MAX_INFLIGHT", 2),
+        max_retries=_env_int("TAPEBASIS_TV_MAX_RETRIES", 2),
+    ),
     "FINVIZ": ProviderLimiter(
         provider="FINVIZ",
         min_interval=_env_float("TAPEBASIS_FINVIZ_MIN_INTERVAL", 0.35),
@@ -301,7 +311,7 @@ async def call(
 
 
 class RateLimited(Exception):
-    """Provider signalled a rate limit such as HTTP 429."""
+    """Provider signalled a rate limit (HTTP 429, or a websocket block)."""
 
     def __init__(self, provider: str, detail: str = "", *, retry_after: float | None = None):
         super().__init__(f"{provider} rate limited: {detail or 'HTTP 429'}")

@@ -110,11 +110,11 @@ async def tapebasis_tool_map() -> dict[str, Any]:
     """List every tool, which providers back it, and how it is cross-checked.
 
     Useful for an agent that needs to know whether a given capability is
-    multi-source (``ALL``, which can include ``SA`` or ``BLOOMBERG``), served by
-    an active single provider (``FINVIZ``/``YAHOO``/``SA``/``INVESTING``/
-    ``BLOOMBERG``/``MARKETAUX``/``COINGECKO``), or explicitly unavailable.
-    Retired rows carry a local TRADINGVIEW / NOT_ATTEMPTED status outside
-    requested provider scope. This tool performs no upstream requests.
+    multi-source (``ALL``, which can include ``SA``, ``INVESTING`` or
+    ``BLOOMBERG``), or served by one provider. Single-source labels include
+    ``TRADINGVIEW``, ``FINVIZ``, ``YAHOO``, ``SA``, ``INVESTING``,
+    ``BLOOMBERG``, ``MARKETAUX`` and ``COINGECKO``. This tool
+    performs no upstream requests.
     """
     from .catalog import TOOL_CATALOG
 

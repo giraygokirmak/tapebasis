@@ -5,6 +5,36 @@ Registry availability is recorded separately where a tag was published only part
 
 ## [Unreleased]
 
+### Fixed
+
+- Restored native TradingView symbol search, scanner quotes and fundamental fields, analyst forecast
+  pages, market and index snapshots, chart-websocket history and quote-websocket session data. Restored
+  technical-analysis consumers and TradingView-specific stock, futures, crypto and EGX tools without
+  restoring the problematic `tradingview-screener` distribution. Stock, futures and multi-timeframe
+  scanner requests use explicit native `httpx` JSON, including the original filters, columns, sorting
+  and request bounds; package tests can reject the retired distribution during import. Independent
+  Finviz, Yahoo Finance, StockAnalysis, Investing.com, Bloomberg and authenticated Equibles behavior
+  remains separately attributed, never substituted for or presented as native TradingView data. US
+  screening keeps Finviz filtering, ordering and consecutive pagination authoritative. Native
+  TradingView confirms qualified exchange identities rather than querying `AMERICA:` aliases, and
+  enriches only selected rows. An empty first Finviz page remains `NO_DATA`; an empty terminal page
+  ends pagination without discarding rows or fabricating a TradingView screen. Successful transports with
+  missing native rows keep per-row `NO_DATA` errors and explicit partial enrichment coverage. Native
+  `current_session` statements, undated rating totals including zero, and protected Bloomberg
+  identities are covered by focused regressions. Non-US screening remains native TradingView. Direct
+  Marketaux news and sentiment use `MARKETAUX`, and direct Bitcoin market context uses `COINGECKO`.
+  Native packets use UTF-8 byte framing and chart completion is restricted to the requested session and
+  series. Explicit qualified equity identities no longer become commodities through a bare-symbol alias.
+  Backtest, options and earnings identity failures remain visible in provider-call audits. Batch
+  native quotes and multi-timeframe analyses now join the full qualified identity, so two venues
+  sharing one ticker cannot exchange observations. Options retain Finviz/Yahoo underlying prices
+  without claiming a TradingView leg, and single-source direct feeds are listed as `MARKETAUX` and
+  `COINGECKO`.
+- Prevented native scanner identity loss by retaining every qualified `EXCHANGE:SYMBOL` as `ticker`
+  after native row shaping. The changed native transport contract and its package isolation are
+  documented in the source wiki. These working-tree changes do not alter the immutable `1.2.1`
+  tag or any already published `1.2.2` artifact.
+
 ## [1.2.2] - 2026-12-15
 
 ### Changed

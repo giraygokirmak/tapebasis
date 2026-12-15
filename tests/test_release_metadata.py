@@ -197,14 +197,11 @@ def test_toml_parser_covers_the_whole_project_and_pre_311_fallback(checkout, mon
     project = checker._project((root / "pyproject.toml").read_text(encoding="utf-8"))
     assert project["name"] == "tapebasis"
     assert isinstance(project["dependencies"], list)
-    assert not any(
-        "tradingview" in dependency.lower() for dependency in project["dependencies"]
-    )
-    assert "tradingview" not in " ".join(project["keywords"]).lower()
+    assert "tradingview" in " ".join(project["keywords"]).lower()
 
 
-def test_retired_data_processing_dependencies_are_not_runtime_requirements():
-    """Assert retired dependencies stay absent using the supported Python TOML parser."""
+def test_tradingview_screener_is_not_a_runtime_requirement():
+    """Native transport dependencies remain without the retired scanner package."""
     checker = _load()
     project = checker._project((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
     dependencies = {
@@ -212,17 +209,16 @@ def test_retired_data_processing_dependencies_are_not_runtime_requirements():
         .strip().lower().replace("_", "-")
         for dependency in project["dependencies"]
     }
-    assert {"pandas", "requests", "feedparser", "python-dateutil"}.isdisjoint(dependencies)
-    assert {"httpx", "curl-cffi", "mcp[cli]", "vadersentiment"} <= dependencies
+    assert "tradingview-screener" not in dependencies
+    assert {"httpx", "websocket-client", "tradingview-ta"} <= dependencies
 
 
-def test_distribution_metadata_removes_tradingview_and_keeps_independent_providers():
-    """Retirement removes TradingView without removing surviving provider metadata."""
+def test_distribution_metadata_restores_native_tradingview_without_screener():
+    """Restoring TradingView leaves every other independent provider declared."""
     text = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
-    assert "tradingview-screener" not in text.lower()
-    assert '"tradingview"' not in text.lower()
-    assert "tradingview /" not in text.lower()
-    for provider in ("Finviz", "Yahoo Finance", "StockAnalysis", "Investing.com", "Bloomberg"):
+    assert '"tradingview-screener' not in text.lower()
+    assert '"tradingview"' in text.lower()
+    for provider in ("TradingView", "Finviz", "Yahoo Finance", "StockAnalysis", "Investing.com", "Bloomberg"):
         assert provider in text
     assert "Equibles" in text
 

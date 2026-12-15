@@ -8,15 +8,14 @@ from tapebasis.symbols import (
     INDEX_ALIASES,
     INSTRUMENTS,
     _ALIASES_LOWER,
-    TRADINGVIEW_DISABLED,
     canonical_index,
     canonical_instrument,
     instrument_row,
     is_equity,
     registry_resolution,
-    resolve_tradingview,
     strip_exchange,
     to_finviz,
+    to_tradingview_candidates,
     to_yahoo,
 )
 
@@ -67,7 +66,7 @@ def test_to_yahoo(symbol, expected):
     [
         ("^GSPC", "SPX"),
         ("SPX", "SPX"),
-        ("SPX:IND", "SPX"),
+        ("SP:SPX", "SPX"),
         ("^IXIC", "COMP"),
         ("COMP", "COMP"),
         ("^DJI", "DJI"),
@@ -100,46 +99,30 @@ def test_is_equity(symbol, equity):
     assert is_equity(symbol) is equity
 
 
-@pytest.mark.asyncio
-async def test_resolve_tradingview_is_explicitly_disabled_without_network(monkeypatch):
-    """The retired resolver returns no symbol and cannot reach discovery helpers."""
-    from tapebasis import symbols
-
-    async def forbidden(*_args, **_kwargs):
-        """Fail if the retired resolver reaches any provider network helper."""
-        raise AssertionError("disabled TradingView resolution attempted network access")
-
-    monkeypatch.setattr(symbols, "shared_client", forbidden)
-    monkeypatch.setattr(symbols, "call", forbidden)
-    assert not hasattr(symbols, "_tradingview_search")
-    assert not hasattr(symbols, "_tradingview_quotes")
-    resolution = await resolve_tradingview("AAPL")
-    assert resolution.provider == "TRADINGVIEW"
-    assert resolution.found is False
-    assert resolution.symbol is None
-    assert resolution.method == "none"
-    assert resolution.note == TRADINGVIEW_DISABLED
-    assert resolution.asset_class == "disabled"
-    assert resolution.candidates == []
+def test_tradingview_candidates_cover_us_venues():
+    assert to_tradingview_candidates("AAPL") == [
+        "NASDAQ:AAPL",
+        "NYSE:AAPL",
+        "AMEX:AAPL",
+    ]
+    assert to_tradingview_candidates("NASDAQ:AAPL") == ["NASDAQ:AAPL"]
 
 
 # ── the instrument registry ─────────────────────────────────────────────────
 
 
-def test_every_registry_row_is_complete_without_retired_provider_spellings():
-    """Rows address only active providers, not retired TradingView tickers."""
+def test_every_registry_row_is_complete():
+    """A row names the instrument, its class, and all five provider columns."""
     for canonical, row in INSTRUMENTS.items():
         assert row.get("name"), canonical
         assert row.get("asset_class") in {"index", "etf", "commodity", "futures"}, canonical
-        assert "tradingview" not in row, canonical
-        for column in ("finviz", "yahoo", "sa", "bloomberg"):
+        for column in ("tradingview", "finviz", "yahoo", "sa", "bloomberg"):
             assert column in row, f"{canonical} is missing the {column} column"
             # A cell is either a non-empty string or None-with-reason.
             if row[column] is None and row.get("asset_class") not in {"index", "etf"}:
                 assert row.get(f"{column}_note") or column in {"sa", "finviz"}, (
                     f"{canonical}.{column} is None without a documented boundary"
                 )
-    assert all("tradingview" not in row for row in INDEX_ALIASES.values())
 
 
 def test_no_two_rows_claim_the_same_spelling():
@@ -151,7 +134,7 @@ def test_no_two_rows_claim_the_same_spelling():
     """
     seen: dict[str, str] = {}
     for canonical, row in INSTRUMENTS.items():
-        for column in ("finviz", "yahoo", "sa", "bloomberg"):
+        for column in ("tradingview", "finviz", "yahoo", "sa", "bloomberg"):
             spelling = row.get(column)
             if not isinstance(spelling, str) or not spelling:
                 continue
@@ -180,14 +163,16 @@ def test_index_and_commodity_rows_are_never_aliased():
     [
         ("SPX", "SPX"),
         ("^GSPC", "SPX"),
-        ("SP500", "SPX"),
+        ("SP:SPX", "SPX"),
         ("GSPC", "SPX"),
+        ("SP500", "SPX"),
         ("WTI", "USOIL"),
         ("GOLD", "XAUUSD"),
         ("CL=F", "CL1!"),
-        ("GC=F", "GC1!"),
-        ("COMEX:GC1!", None),
+        ("COMEX:GC1!", "GC1!"),
         ("GC1:COM", "GC1!"),
+        ("NYSE:WTI", None),
+        ("NYSE:GOLD", None),
         ("BRENT", "UKOIL"),
         ("COPPER", "HG1!"),
         ("NATGAS", "NG1!"),
@@ -195,11 +180,15 @@ def test_index_and_commodity_rows_are_never_aliased():
         # dynamic path never reaches Finviz's/SA's stock-quote endpoints.
         ("NDX", "NDX"),
         ("^NDX", "NDX"),
+        ("NASDAQ:NDX", "NDX"),
         ("NDX:IND", "NDX"),
-        # Active futures spellings fold onto their canonical instrument rows.
+        # Yahoo's futures convention applied to the commodity's name means
+        # the front-month future; left to search it lands on XETR:WTIF, the
+        # WisdomTree Japan ETF, a different instrument at a tenth of the price.
         ("WTI=F", "CL1!"),
-        ("CL=F", "CL1!"),
-        ("BZ=F", "BZ1!"),
+        ("WTIF", "CL1!"),
+        ("USOIL=F", "CL1!"),
+        ("UKOIL=F", "BZ1!"),
         ("BRENT=F", "BZ1!"),
         ("AAPL", None),
         ("BRK.B", None),
@@ -211,32 +200,28 @@ def test_canonical_instrument(query, expected):
     assert canonical_instrument(query) == expected
 
 
-@pytest.mark.parametrize("query", ["WTI", "NDX", "AAPL", ""])
-def test_registry_resolution_disables_tradingview_for_every_query(query):
-    """Retired registry lookups never revive historical provider spellings."""
-    resolution = registry_resolution(query, "TRADINGVIEW")
-    assert resolution is not None
-    assert resolution.query == query
-    assert resolution.provider == "TRADINGVIEW"
-    assert resolution.found is False
-    assert resolution.symbol is None
-    assert resolution.method == "none"
-    assert resolution.asset_class == "disabled"
-    assert resolution.note == TRADINGVIEW_DISABLED
-    assert resolution.candidates == []
+@pytest.mark.asyncio
+@pytest.mark.parametrize("query", ["NYSE:WTI", "NYSE:GOLD"])
+async def test_explicit_equity_identity_never_becomes_a_commodity(query):
+    """A qualified equity cannot resolve through an unqualified commodity alias."""
+    from tapebasis.symbols import resolve_tradingview
+
+    resolution = await resolve_tradingview(query)
+    assert resolution.symbol == query
+    assert resolution.method == "explicit"
+    assert resolution.venue == "NYSE"
 
 
-def test_registry_resolution_preserves_active_spelling_and_boundaries():
-    """Yahoo and Bloomberg keep their independently verified active mappings."""
-    oil = registry_resolution("CL=F", "YAHOO")
-    assert oil is not None and oil.symbol == "CL=F"
+def test_registry_resolution_returns_the_spelling_or_the_boundary():
+    """The registry answers both directions for every provider."""
+    oil = registry_resolution("WTI", "TRADINGVIEW")
+    assert oil is not None and oil.symbol == "FX:USOIL"
     assert oil.method == "alias"
     gold = registry_resolution("GOLD", "YAHOO")
     assert gold is not None and gold.symbol is None
     assert "no spot gold pair" in gold.note
-    index = registry_resolution("SPX", "BLOOMBERG")
-    assert index is not None and index.symbol == "SPX:IND"
-    assert registry_resolution("AAPL", "YAHOO") is None
+    # An unregistered query falls through to the dynamic path.
+    assert registry_resolution("AAPL", "TRADINGVIEW") is None
 
 
 def test_ndx_row_reports_the_declared_boundaries():
@@ -247,7 +232,8 @@ def test_ndx_row_reports_the_declared_boundaries():
     a 404 upstream. Bloomberg carries Nasdaq-100 as ``NDX:IND``, the index
     class id; a caret in the query must not steer it to an equity id.
     """
-    assert registry_resolution("NDX", "TRADINGVIEW").symbol is None
+    tv = registry_resolution("NDX", "TRADINGVIEW")
+    assert tv is not None and tv.symbol == "NASDAQ:NDX"
     yh = registry_resolution("NDX", "YAHOO")
     assert yh is not None and yh.symbol == "^NDX"
     fv = registry_resolution("NDX", "FINVIZ")
@@ -257,15 +243,19 @@ def test_ndx_row_reports_the_declared_boundaries():
         assert bb_to_bloomberg(query) == "NDX:IND", query
 
 
-def test_wti_futures_alias_folds_onto_active_front_month_symbols():
-    """Yahoo and Bloomberg address the same future without a retired ticker."""
-    for query in ("WTI=F", "CL=F"):
+def test_wti_futures_alias_folds_onto_the_front_month_row():
+    """``WTI=F`` is a front-month-future intent, not a stock search.
+
+    Left to the dynamic path, TradingView resolves it to ``XETR:WTIF``, the
+    WisdomTree Japan ETF, a different instrument at a tenth of the price.
+    """
+    for query in ("WTI=F", "WTIF", "USOIL=F"):
+        row = registry_resolution(query, "TRADINGVIEW")
+        assert row is not None and row.symbol == "NYMEX:CL1!", query
         yahoo = registry_resolution(query, "YAHOO")
         assert yahoo is not None and yahoo.symbol == "CL=F", query
-        bloomberg = registry_resolution(query, "BLOOMBERG")
-        assert bloomberg is not None and bloomberg.symbol == "CL1:COM", query
-    brent = registry_resolution("BZ=F", "YAHOO")
-    assert brent is not None and brent.symbol == "BZ=F"
+    brent = registry_resolution("BRENT=F", "TRADINGVIEW")
+    assert brent is not None and brent.symbol == "NYMEX:BZ1!"
 
 
 def test_index_snapshot_list_excludes_broader_registry_rows():
@@ -279,6 +269,9 @@ def test_index_snapshot_list_excludes_broader_registry_rows():
 
     assert "NDX" not in INDEX_SNAPSHOT
     assert INDEX_SNAPSHOT == ("SPX", "COMP", "DJI", "RUT", "IWM", "VIX")
+    from tapebasis.providers.tradingview import native as tv_native
+
+    assert set(tv_native.INDEX_TICKERS) <= set(INDEX_SNAPSHOT)
     from tapebasis import yh_access
 
     assert set(yh_access.INDEX_SYMBOLS) <= set(INDEX_SNAPSHOT)

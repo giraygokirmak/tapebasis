@@ -155,7 +155,7 @@ async def stock_fundamentals(
     Returns:
         Envelope with isolated ``profile``, ``financial_statement`` and the
         selected ``revenue_breakdown``, ``debt_profile`` and ``guidance`` blocks.
-        No Equibles value is combined with Finviz or Yahoo.
+        No Equibles value is combined with Finviz, TradingView or Yahoo.
     """
     normalized = statement.strip().lower()
     if normalized not in {"income", "balance", "cashflow"}:

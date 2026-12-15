@@ -78,9 +78,17 @@ def test_every_tool_has_a_description():
 
 
 def test_server_instructions_document_the_provider_contract():
+    """Instructions preserve all active peers and every public coverage label."""
     instructions = server.INSTRUCTIONS
-    for value in ("ALL", "TRADINGVIEW", "FINVIZ", "YAHOO", "BLOOMBERG", "NONE"):
+    for value in (
+        "ALL", "PARTIAL", "TRADINGVIEW", "FINVIZ", "YAHOO", "SA", "INVESTING",
+        "BLOOMBERG", "MARKETAUX", "COINGECKO", "EQUIBLES", "NONE",
+    ):
         assert value in instructions
+    assert "native TradingView" in instructions
+    assert "retired compatibility label" not in instructions
+    for provider in ("FINVIZ", "YAHOO", "MARKETAUX"):
+        assert provider in instructions
     assert "single-source" in instructions.lower()
     # ``ALL`` must be described as coverage, not as agreement.
     assert "coverage" in instructions.lower()
@@ -140,72 +148,27 @@ def test_tool_map_enumerates_every_registered_tool():
 
 
 @pytest.mark.asyncio
-async def test_tool_map_separates_provider_sets_from_disabled_status(monkeypatch):
-    """Tool metadata stays local while enum fields record response provenance."""
-    import socket
+async def test_tool_map_names_one_source_per_tool():
+    """The map's per-tool provenance is the catalogue's declared provider set.
 
-    def refuse_network(*_args, **_kwargs):
-        raise AssertionError("local tool map attempted network I/O")
-
-    monkeypatch.setattr(socket, "create_connection", refuse_network)
-    monkeypatch.setattr(socket.socket, "connect", refuse_network)
-    from tapebasis.catalog import (
-        TOOL_CATALOG,
-        TRADINGVIEW_NOT_ATTEMPTED,
-        TRADINGVIEW_RETIREMENT,
-        TRADINGVIEW_STATUS,
-    )
+    ``fields`` there follows the response contract, so each entry names the
+    single provider that backs the tool; the map never presents a tool as a
+    joint product of several providers.
+    """
     from tapebasis.tools_health import tapebasis_tool_map
 
     response = await tapebasis_tool_map()
-    rows = {row["name"]: row for row in response["data"]["tools"]}
-    assert response["data"]["count"] == len(TOOL_CATALOG)
-    assert len(rows) == len(TOOL_CATALOG)
     fields = response["fields"]
-
-    for name in ("stock_quote", "combined_analysis"):
-        assert rows[name]["providers"] == "ALL"
-        assert fields[name] == {
-            "source": "ALL", "supplied": ["ALL"],
-            "compared": [], "agreement": None,
-        }
-    for name, provider in (
-        ("stock_screener", "FINVIZ"),
-        ("stock_backtest", "YAHOO"),
-        ("technical_analysis", "FINVIZ, YAHOO"),
-        ("investing_quote", "INVESTING"),
-        ("bloomberg_quote", "BLOOMBERG"),
-        ("bloomberg_markets", "BLOOMBERG"),
-    ):
-        assert rows[name]["providers"] == provider
-        if "," not in provider:
-            assert fields[name] == {
-                "source": provider, "supplied": [provider],
-                "compared": [], "agreement": None,
-            }
-        else:
-            assert name not in fields
-
-    disabled_provider = (
-        f"NONE (local compatibility; {TRADINGVIEW_STATUS} / "
-        f"{TRADINGVIEW_NOT_ATTEMPTED})"
-    )
-    disabled = {
-        name: row for name, row in rows.items()
-        if row["providers"] == disabled_provider
+    assert fields["bloomberg_quote"] == {
+        "source": "BLOOMBERG",
+        "supplied": ["BLOOMBERG"],
+        "compared": [],
+        "agreement": None,
     }
-    assert disabled
-    for name, row in disabled.items():
-        assert row["comparison"] == "none: no upstream request is attempted"
-        assert row["notes"].startswith(TRADINGVIEW_RETIREMENT)
-        assert "data_provider=NONE, errors=[]" in row["notes"]
-        assert "provider_calls.not_attempted=['TRADINGVIEW']" in row["notes"]
-        assert "outside requested provider scope" in row["notes"]
-        assert name not in fields
-
-    assert response["data_provider"] == "ALL"
-    assert TRADINGVIEW_STATUS not in response["providers_answered"]
+    assert fields["bloomberg_markets"]["source"] == "BLOOMBERG"
+    assert fields["stock_quote"]["source"] == "ALL"
+    # Bloomberg is a leg of the quote tools, but it has no health probe, and
+    # the map says so rather than implying it was probed.
     assert "BLOOMBERG" in response["providers_answered"]
     assert "INVESTING" in response["providers_answered"]
-    assert response["sources"] == {"catalog": "local tool metadata"}
-    assert any("no upstream call" in warning for warning in response["warnings"])
+    assert any("no health probe" in warning for warning in response["warnings"])

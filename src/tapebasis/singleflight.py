@@ -4,7 +4,7 @@ A cache answers "have I done this already". It cannot answer "am I doing this
 right now", so two identical questions that arrive in the same instant both miss
 it and both go to the network. Measured before this module existed:
 
-* 8 concurrent ``resolve("AAPL", "YAHOO")`` calls made 8 upstream
+* 8 concurrent ``resolve("AAPL", "TRADINGVIEW")`` calls made 8 upstream
   requests for one symbol,
 * 5 concurrent identical ``stock_quote`` calls made 5 Yahoo requests, serialised
   behind ``max_inflight=1``, so the cost grew linearly with the caller count.

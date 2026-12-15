@@ -1,8 +1,9 @@
-"""Independent Finviz, Yahoo and StockAnalysis extended-hours contracts.
+"""Extended-hours tool: the pre/post volumes TradingView was already sending.
 
-TradingView scanner and BOATS socket access is retired. These tests verify the
-remaining providers keep independent readings and that a disabled provider is
-neither called nor reported as an attempted upstream failure.
+The scanner returns ``premarket_volume`` and ``postmarket_volume`` on the same
+row as the prices, and this tool requested them on every call and then never
+read the two fields. A pre-market print with no size cannot be told apart from
+a single lot.
 """
 from __future__ import annotations
 
@@ -26,15 +27,14 @@ def _resolved(provider: str, symbol: str) -> Resolution:
 
 
 @pytest.fixture
-def fake_hours(monkeypatch, fv_quote):
-    """Return independently configurable Finviz, Yahoo and SA session fakes."""
-    from tapebasis import fv_access, sa_access, yh_access
+def fake_hours(monkeypatch, tv_quote, fv_quote):
+    """Return independently configurable native, Finviz, Yahoo and SA sessions."""
+    from tapebasis import fv_access, sa_access, tv_access, yh_access
 
-    state = {
-        "yh": {},
-        "sa": {"price": 331.9, "extended_hours": {}},
-        "now": None,
-    }
+    state = {"tv": dict(tv_quote), "yh": {}, "sa": {"price": 331.9, "extended_hours": {}}, "now": None}
+
+    async def tv_quote_call(symbol):
+        return state["tv"]
 
     async def fv_quote_call(symbol):
         return fv_quote
@@ -49,42 +49,33 @@ def fake_hours(monkeypatch, fv_quote):
         return None
 
     async def fake_resolve(query, provider, **kwargs):
-        if provider == tools_market.TRADINGVIEW:
-            return Resolution(
-                query=query,
-                provider=provider,
-                method="none",
-                note="TradingView extended-hours access is disabled",
-            )
-        symbols = {
-            "FINVIZ": query.upper(),
-            "YAHOO": query.upper(),
-            "SA": query.lower(),
-            "BLOOMBERG": f"{query.upper()}:US",
-        }
-        if provider not in symbols:
-            return Resolution(query=query, provider=provider, method="none")
-        return _resolved(provider, symbols[provider])
+        return {
+            "TRADINGVIEW": _resolved(provider, f"NASDAQ:{query.upper()}"),
+            "FINVIZ": _resolved(provider, query.upper()),
+            "YAHOO": _resolved(provider, query.upper()),
+            "SA": _resolved(provider, query.lower()),
+            "BLOOMBERG": _resolved(provider, f"{query.upper()}:US"),
+        }[provider]
 
+    monkeypatch.setattr(tv_access, "quote", tv_quote_call)
     monkeypatch.setattr(fv_access, "quote", fv_quote_call)
     monkeypatch.setattr(sa_access, "quote", sa_quote_call)
     monkeypatch.setattr(yh_access, "extended_hours", yh_hours)
     monkeypatch.setattr(yh_access, "overnight", yh_overnight)
     monkeypatch.setattr(tools_market, "resolve", fake_resolve)
-    monkeypatch.setattr(
-        tools_market,
-        "_utc_now",
-        lambda: state["now"] or datetime.now(timezone.utc),
-    )
+    monkeypatch.setattr(tools_market, "_utc_now", lambda: state["now"] or datetime.now(timezone.utc))
     return state
 
 
 def _use_same_premarket_prints(monkeypatch):
-    """Serve a dated Yahoo/SA premarket pair without another extended print."""
-    from tapebasis import fv_access, sa_access
+    """Fake an undated TradingView print beside dated Yahoo/SA premarket prints."""
+    from tapebasis import fv_access, sa_access, tv_access
+
+    async def no_overnight(tickers, **kwargs):
+        return {}
 
     async def empty_finviz(symbol):
-        return {"after_hours": {}, "snapshot_numeric": {}, "last_close": {}}
+        return {"after_hours": {}}
 
     async def sa_quote_call(symbol):
         return {
@@ -99,13 +90,25 @@ def _use_same_premarket_prints(monkeypatch):
             },
         }
 
+    monkeypatch.setattr(tv_access, "live_session_quotes", no_overnight)
     monkeypatch.setattr(fv_access, "quote", empty_finviz)
     monkeypatch.setattr(sa_access, "quote", sa_quote_call)
 
 
-def _same_yahoo_premarket():
-    """Return Yahoo premarket and regular observations used by comparison tests."""
-    return {
+@pytest.mark.asyncio
+async def test_yahoo_and_stockanalysis_premarket_timestamps_compare(
+    fake_hours, monkeypatch
+):
+    """A dated, tight Yahoo/SA premarket pair survives an undated TV print."""
+    _use_same_premarket_prints(monkeypatch)
+    fake_hours["tv"].update({
+        "current_session": "pre_market",
+        "premarket_close": 170.01,
+        "premarket_change": 2.30,
+        "update_time": "2026-11-12T21:00:00Z",
+    })
+    fake_hours["now"] = datetime(2026, 11, 13, 10, 8, tzinfo=timezone.utc)
+    fake_hours["yh"] = {
         "pre_market": {
             "price": 169.9275,
             "as_of_utc": "2026-11-13T10:08:00Z",
@@ -113,16 +116,6 @@ def _same_yahoo_premarket():
         },
         "regular": {"price": 166.19, "as_of_utc": "2026-11-12T21:00:00Z"},
     }
-
-
-@pytest.mark.asyncio
-async def test_yahoo_and_stockanalysis_premarket_timestamps_compare(
-    fake_hours, monkeypatch
-):
-    """A dated, tight Yahoo/SA premarket pair agrees without a TV reading."""
-    _use_same_premarket_prints(monkeypatch)
-    fake_hours["yh"] = _same_yahoo_premarket()
-    fake_hours["now"] = datetime(2026, 11, 13, 10, 8, tzinfo=timezone.utc)
     result = await tools_market.stock_extended_hours("NVDA")
     data = result["data"]
     comparison = data["after_hours_comparison"]
@@ -131,7 +124,7 @@ async def test_yahoo_and_stockanalysis_premarket_timestamps_compare(
         if row["between"] == ["YAHOO", "SA"]
     )
 
-    assert set(comparison["values"]) == {"YAHOO", "SA"}
+    assert comparison["values"]["TRADINGVIEW"] == pytest.approx(170.01)
     assert pair["match"] is True
     assert "not_comparable" not in pair
     assert comparison["match"] is True
@@ -145,10 +138,20 @@ async def test_yahoo_and_stockanalysis_premarket_timestamps_compare(
     assert data["after_hours_readings"]["SA"]["as_of_utc"] == (
         "2026-11-13T10:08:11.123000Z"
     )
+    fake_hours["now"] = datetime(2026, 11, 13, 10, 8, tzinfo=timezone.utc)
+    assert data["after_hours_readings"]["TRADINGVIEW"]["as_of_utc"] is None
     assert all(
         reading["as_of_utc"] is not None
-        for reading in data["after_hours_readings"].values()
+        for provider, reading in data["after_hours_readings"].items()
+        if provider in ("YAHOO", "SA")
     )
+
+    undated_pairs = [
+        row for row in comparison["pairs"]
+        if "TRADINGVIEW" in row["between"]
+    ]
+    assert all(row["match"] is None and "undated" in row["not_comparable"]
+               for row in undated_pairs)
 
 
 @pytest.mark.asyncio
@@ -182,11 +185,24 @@ async def test_after_hours_reading_schema_and_finviz_reference(
 async def test_extended_hour_changes_use_the_last_regular_close(
     fake_hours, monkeypatch
 ):
-    """Yahoo and SA premarket prints share the last regular close as baseline."""
+    """These matching premarket prints share the last regular close as baseline."""
     _use_same_premarket_prints(monkeypatch)
-    fake_hours["yh"] = _same_yahoo_premarket()
+    fake_hours["tv"].update({
+        "current_session": "pre_market",
+        "premarket_close": 169.92,
+        "premarket_change": (169.92 / 166.19 - 1) * 100,
+        "update_time": "2026-11-12T21:00:00Z",
+    })
+    fake_hours["yh"] = {
+        "pre_market": {
+            "price": 169.9275,
+            "as_of_utc": "2026-11-13T10:08:00Z",
+            "reference_close": 166.19,
+        },
+        "regular": {"price": 166.19, "as_of_utc": "2026-11-12T21:00:00Z"},
+    }
     data = (await tools_market.stock_extended_hours("NVDA"))["data"]
-    for provider in ("YAHOO", "SA"):
+    for provider in ("TRADINGVIEW", "YAHOO", "SA"):
         reading = data["after_hours_readings"][provider]
         assert reading["reference_close"] == pytest.approx(166.19)
         assert reading["change_percent"] == pytest.approx(
@@ -195,31 +211,102 @@ async def test_extended_hour_changes_use_the_last_regular_close(
 
 
 @pytest.mark.asyncio
+async def test_native_named_session_survives_without_a_yahoo_extended_print(
+    fake_hours, monkeypatch,
+):
+    """The scanner's pre-market statement survives Yahoo's prior regular close."""
+    from tapebasis import fv_access, sa_access
+
+    async def empty_finviz(_symbol):
+        """Return no independent Finviz extended-hours observation."""
+        return {"after_hours": {}}
+
+    async def regular_stockanalysis(_symbol):
+        """Return a regular observation without an extended session print."""
+        return {"price": 100.0, "extended_hours": {}}
+
+    fake_hours["tv"].update({
+        "current_session": "pre_market",
+        "premarket_close": 101.0,
+        "update_time": "2026-11-11T21:00:00Z",
+    })
+    fake_hours["yh"] = {
+        "regular": {"price": 100.0, "as_of_utc": "2026-11-11T21:00:00Z"},
+    }
+    fake_hours["now"] = datetime(2026, 11, 12, 13, 0, tzinfo=timezone.utc)
+    monkeypatch.setattr(fv_access, "quote", empty_finviz)
+    monkeypatch.setattr(sa_access, "quote", regular_stockanalysis)
+
+    data = (await tools_market.stock_extended_hours("AAPL"))["data"]
+
+    assert data["session"] == tools_market.PRE_MARKET
+    assert data["pre_market"]["price"] == 101.0
+    assert data["regular"]["price"] == 100.0
+
+
+@pytest.mark.asyncio
+async def test_premarket_volume_is_served_when_yahoo_has_no_sessions(fake_hours):
+    """Fall back to the TradingView row, which carries pre/post volume."""
+    fake_hours["tv"].update(
+        {
+            "premarket_close": 332.47,
+            "premarket_change": 0.17,
+            "premarket_volume": 67876,
+            "postmarket_close": 330.1,
+            "postmarket_change": -0.5,
+            "postmarket_volume": 9291073,
+        }
+    )
+    result = await tools_market.stock_extended_hours("AAPL")
+    data = result["data"]
+
+    assert data["pre_market"]["price"] == pytest.approx(332.47)
+    assert data["pre_market"]["volume"] == 67876
+    assert data["post_market"]["price"] == pytest.approx(330.1)
+    assert data["post_market"]["volume"] == 9291073
+
+    # Also exposed flat, so a caller reading one session does not need the block.
+    assert data["tradingview_premarket_volume"] == 67876
+    assert data["tradingview_postmarket_volume"] == 9291073
+
+
+@pytest.mark.asyncio
+async def test_premarket_session_omits_volume_when_the_feed_has_none(fake_hours):
+    """A null volume is reported as null, never invented as 0."""
+    fake_hours["tv"]["premarket_volume"] = None
+    result = await tools_market.stock_extended_hours("AAPL")
+    assert result["data"]["pre_market"]["volume"] is None
+
+
+@pytest.mark.asyncio
 async def test_yahoo_sessions_still_win_when_present(fake_hours):
-    """Yahoo's own session timeline retains its volume and regular close."""
+    """The volume addition must not override the richer session timeline."""
     fake_hours["yh"] = {
         "pre_market": {"price": 332.0, "change_pct": 0.1, "volume": 5000},
         "regular": {"price": 331.9, "change_pct": -1.9},
         "post_market": None,
     }
     result = await tools_market.stock_extended_hours("AAPL")
-    data = result["data"]
-    assert data["pre_market"] == {
+    assert result["data"]["pre_market"] == {
         "price": 332.0,
         "change_pct": 0.1,
         "volume": 5000,
     }
-    assert data["regular"] == {"price": 331.9, "change_pct": -1.9}
-    assert data["post_market"] is None
-    assert data["tradingview_premarket_volume"] is None
-    assert data["tradingview_postmarket_volume"] is None
+    # The TradingView reading is still visible next to it.
+    assert result["data"]["tradingview_premarket_volume"] == 67876
 
 
 @pytest.mark.asyncio
-async def test_only_like_sessions_are_compared(fake_hours, monkeypatch, sa_quote):
+async def test_only_like_sessions_are_compared(fake_hours, monkeypatch):
     """A pre-market print is not a disagreement with yesterday's post print."""
-    from tapebasis import fv_access, sa_access
+    from tapebasis import tv_access
 
+    fake_hours["tv"].update({
+        "current_session": "pre_market",
+        "premarket_close": 332.47,
+        "postmarket_close": 330.1,
+        "update_time": "2026-11-04T13:30:00+00:00",
+    })
     fake_hours["yh"] = {
         "pre_market": {
             "price": 332.5,
@@ -229,28 +316,35 @@ async def test_only_like_sessions_are_compared(fake_hours, monkeypatch, sa_quote
             "price": 330.1,
             "as_of_utc": "2026-11-03T21:00:00+00:00",
         },
-        "regular": {
-            "price": 331.9,
-            "as_of_utc": "2026-11-03T21:00:00+00:00",
-        },
     }
-    monkeypatch.setattr(sa_access, "quote", lambda symbol: _async_value(sa_quote))
+    fake_hours["yh"]["regular"] = {
+        "price": 331.9,
+        "as_of_utc": "2026-11-03T21:00:00+00:00",
+    }
+    async def no_overnight(tickers, **kwargs):
+        return {}
 
-    async def empty_finviz(symbol):
-        return {"after_hours": {}}
+    monkeypatch.setattr(tv_access, "live_session_quotes", no_overnight)
 
-    monkeypatch.setattr(fv_access, "quote", empty_finviz)
     data = (await tools_market.stock_extended_hours("AAPL"))["data"]
     comparison = data["after_hours_comparison"]
 
+    assert comparison["values"]["TRADINGVIEW"] == pytest.approx(332.47)
     assert comparison["values"]["YAHOO"] == pytest.approx(332.5)
-    assert comparison["values"]["SA"] == pytest.approx(329.8)
-    yahoo_sa = next(
+    assert data["after_hours_readings"]["FINVIZ"]["price"] == pytest.approx(329.8)
+    tv_yahoo = next(
         pair for pair in comparison["pairs"]
-        if pair["between"] == ["YAHOO", "SA"]
+        if pair["between"] == ["TRADINGVIEW", "YAHOO"]
     )
-    assert yahoo_sa["match"] is None
-    assert "different trading sessions" in yahoo_sa["not_comparable"]
+    assert tv_yahoo["match"] is None
+    assert "undated" in tv_yahoo["not_comparable"]
+    assert "'2026-11-12' and '2026-11-04'" not in str(tv_yahoo)
+    tv_finviz = next(
+        pair for pair in comparison["pairs"]
+        if pair["between"] == ["TRADINGVIEW", "FINVIZ"]
+    )
+    assert tv_finviz["match"] is None
+    assert "different trading sessions" in tv_finviz["not_comparable"]
 
 
 @pytest.mark.asyncio
@@ -258,8 +352,10 @@ async def test_undated_reads_reach_the_envelope_as_not_comparable(
     fake_hours, monkeypatch, sa_quote
 ):
     """The envelope repeats the unresolved session verdict, not agreement."""
-    from tapebasis import fv_access, sa_access
+    from tapebasis import fv_access, sa_access, tv_access
 
+    fake_hours["tv"]["update_time"] = None
+    fake_hours["sa"] = sa_quote
     fake_hours["yh"] = {"post_market": {
         "price": 330.0,
         "as_of_utc": "2026-11-03T21:00:00+00:00",
@@ -269,6 +365,10 @@ async def test_undated_reads_reach_the_envelope_as_not_comparable(
     async def empty_finviz(symbol):
         return {"after_hours": {}}
 
+    async def no_overnight(tickers, **kwargs):
+        return {}
+
+    monkeypatch.setattr(tv_access, "live_session_quotes", no_overnight)
     monkeypatch.setattr(fv_access, "quote", empty_finviz)
     monkeypatch.setattr(sa_access, "quote", lambda symbol: _async_value(sa_quote))
 
@@ -284,8 +384,15 @@ async def test_undated_reads_reach_the_envelope_as_not_comparable(
 
 
 @pytest.mark.asyncio
-async def test_undated_extended_print_is_not_comparable(fake_hours):
-    """An undated Finviz print cannot create a session comparison verdict."""
+async def test_undated_extended_print_is_not_comparable(fake_hours, monkeypatch):
+    """An undated provider cannot create a session conflict."""
+    from tapebasis import tv_access
+
+    fake_hours["tv"].update({
+        "current_session": "regular",
+        "premarket_close": 332.47,
+        "postmarket_close": 330.1,
+    })
     fake_hours["yh"] = {
         "pre_market": None,
         "post_market": {
@@ -293,6 +400,10 @@ async def test_undated_extended_print_is_not_comparable(fake_hours):
             "as_of_utc": "2026-11-03T21:00:00+00:00",
         },
     }
+    async def no_overnight(tickers, **kwargs):
+        return {}
+
+    monkeypatch.setattr(tv_access, "live_session_quotes", no_overnight)
     data = (await tools_market.stock_extended_hours("AAPL"))["data"]
     comparison = data["after_hours_comparison"]
 
@@ -309,8 +420,10 @@ async def test_stockanalysis_keeps_its_named_session_when_undated(
     fake_hours, monkeypatch, sa_quote
 ):
     """A named but undated extended print cannot contradict another window."""
-    from tapebasis import fv_access, sa_access
+    from tapebasis import sa_access, tv_access
 
+    fake_hours["tv"]["current_session"] = "regular"
+    fake_hours["tv"]["update_time"] = None
     fake_hours["yh"] = {
         "post_market": {
             "price": 330.0,
@@ -321,9 +434,15 @@ async def test_stockanalysis_keeps_its_named_session_when_undated(
     sa_quote["extended_hours"]["price"] = 350.0
     monkeypatch.setattr(sa_access, "quote", lambda symbol: _async_value(sa_quote))
 
+    async def no_overnight(tickers, **kwargs):
+        return {}
+
     async def no_finviz(symbol):
         return {"after_hours": {}}
 
+    from tapebasis import fv_access
+
+    monkeypatch.setattr(tv_access, "live_session_quotes", no_overnight)
     monkeypatch.setattr(fv_access, "quote", no_finviz)
 
     comparison = (await tools_market.stock_extended_hours("AAPL"))["data"][
@@ -344,19 +463,29 @@ async def _async_value(value):
     return value
 
 
-# -- Overnight provider and retirement contracts -----------------------------
+# -- Overnight providers -----------------------------------------------------
 
 
 @pytest.mark.asyncio
-async def test_yahoo_only_overnight_is_current_and_never_calls_tradingview(
+async def test_overnight_keeps_each_provider_and_compares_like_prints(
     fake_hours, monkeypatch
 ):
-    """Yahoo supplies the fresh overnight print without scanner or socket calls."""
+    """Yahoo and TradingView are two overnight readings, not fallbacks."""
     from tapebasis import tv_access, yh_access
 
     stamp = 1793754000  # 2026-11-04 01:00 UTC: the prior evening at 20:00 ET
-    fake_hours["now"] = datetime.fromtimestamp(stamp + 120, timezone.utc)
-    tv_calls = []
+    async def tv_overnight(tickers, **kwargs):
+        assert tickers == ["BOATS:AAPL"]
+        return {"BOATS:AAPL": {
+            "lp": 332.0,
+            "lp_time": stamp,
+            "ch": 8.28,
+            "chp": 2.56,
+            "current_session": "out_of_session",
+            "volume": 1200,
+            "exchange": "BOATS",
+            "update_mode": "streaming",
+        }}
 
     async def yahoo_overnight(symbol):
         return {
@@ -370,168 +499,301 @@ async def test_yahoo_only_overnight_is_current_and_never_calls_tradingview(
             "feed_mode": "streaming",
         }
 
-    async def forbidden_quote(symbol):
-        tv_calls.append(("quote", symbol))
-        raise AssertionError("retired TradingView scanner quote was invoked")
-
-    async def forbidden_socket(tickers, **kwargs):
-        tv_calls.append(("socket", tickers))
-        raise AssertionError("retired TradingView BOATS socket was invoked")
-
+    monkeypatch.setattr(tv_access, "live_session_quotes", tv_overnight)
     monkeypatch.setattr(yh_access, "overnight", yahoo_overnight)
-    monkeypatch.setattr(tv_access, "quote", forbidden_quote)
-    monkeypatch.setattr(tv_access, "live_session_quotes", forbidden_socket)
     result = await tools_market.stock_extended_hours("AAPL")
     data = result["data"]
 
-    assert tv_calls == []
-    assert data["overnight"]["price"] == pytest.approx(332.05)
-    assert data["overnight"]["print_time"] == stamp
+    assert data["overnight"]["price"] == pytest.approx(332.0)
     assert data["overnight"]["as_of_utc"] == "2026-11-04T01:00:00Z"
-    assert data["overnight_source"] == tools_market.YAHOO
-    assert set(data["overnight_readings"]) == {tools_market.YAHOO}
-    assert data["overnight"]["is_current"] is True
-    assert data["overnight"]["session_window_start_utc"] == "2026-11-04T01:00:00Z"
-    assert data["overnight_is_current"] is True
-    assert data["session"] == tools_market.OVERNIGHT
-    assert result["fields"]["overnight.price"]["source"] == tools_market.YAHOO
-    assert result["fields"]["overnight.price"]["supplied"] == [tools_market.YAHOO]
-    assert result["fields"]["overnight.price"]["compared"] == []
+    assert data["overnight_source"] == tools_market.TRADINGVIEW
+    assert data["overnight_readings"][tools_market.YAHOO]["price"] == pytest.approx(332.05)
     assert result["comparisons"][-1]["field"] == "overnight_price"
-    assert result["comparisons"][-1]["values"] == {tools_market.YAHOO: 332.05}
+    assert result["comparisons"][-1]["match"] is True
+    assert result["fields"]["overnight.price"]["compared"] == [
+        tools_market.TRADINGVIEW, tools_market.YAHOO
+    ]
+    assert result["fields"]["overnight.price"]["source"] == tools_market.TRADINGVIEW
+    assert set(result["fields"]["overnight.price"]["supplied"]) == {
+        tools_market.TRADINGVIEW, tools_market.YAHOO
+    }
+    assert data["overnight"]["session_window_start_utc"] == "2026-11-04T01:00:00Z"
 
 
 @pytest.mark.asyncio
-async def test_retired_tradingview_keys_add_no_coverage_or_errors(fake_hours):
-    """The disabled provider leaves null compatibility fields and is not asked."""
-    result = await tools_market.stock_extended_hours("AAPL")
-    data = result["data"]
+async def test_tradingview_overnight_change_uses_yahoo_reference(
+    fake_hours, monkeypatch
+):
+    """NVDA's BOATS venue percent cannot be confused with a Yahoo-baseline change."""
+    from tapebasis import tv_access, yh_access
 
-    for key in (
-        "tradingview_premarket_close",
-        "tradingview_premarket_volume",
-        "tradingview_postmarket_close",
-        "tradingview_postmarket_volume",
-    ):
-        assert data[key] is None
-    assert data["overnight_readings"] == {}
-    assert data["overnight"] is None
-    assert data["overnight_source"] is None
-    assert all(
-        error["provider"] != tools_market.TRADINGVIEW
-        for error in data["overnight_errors"]
+    stamp = 1794560399
+    async def tv_overnight(tickers, **kwargs):
+        return {"BOATS:NVDA": {
+            "lp": 166.58, "lp_time": stamp,
+            "ch": 4.65, "chp": 2.87,
+            "current_session": "out_of_session",
+        }}
+
+    async def yahoo_overnight(symbol):
+        return {
+            "session": "overnight", "price": 166.52,
+            "change": 0.33000183,
+            "change_percent": 0.198569,
+            "reference_close": 166.19,
+            "print_time": 1794560388,
+        }
+
+    monkeypatch.setattr(tv_access, "live_session_quotes", tv_overnight)
+    monkeypatch.setattr(yh_access, "overnight", yahoo_overnight)
+    data = (await tools_market.stock_extended_hours("NVDA"))["data"]
+    tv = data["overnight_readings"][tools_market.TRADINGVIEW]
+    yahoo = data["overnight_readings"][tools_market.YAHOO]
+
+    assert tv["price"] == pytest.approx(166.58)
+    assert tv["reported_change_percent"] == pytest.approx(2.87)
+    assert tv["reported_change"] == pytest.approx(4.65)
+    assert tv["reference_close"] == pytest.approx(166.19)
+    assert tv["change"] == pytest.approx(0.39)
+    assert tv["change_percent"] == pytest.approx(0.2346711595)
+    assert tv["change_reference"] == "YAHOO.reference_close"
+    assert data["overnight"]["change_percent"] == pytest.approx(0.2346711595)
+    assert yahoo["change_percent"] == pytest.approx(
+        (yahoo["price"] - yahoo["reference_close"]) / yahoo["reference_close"] * 100
     )
-    assert tools_market.TRADINGVIEW not in result["providers_answered"]
-    assert all(
-        error["provider"] != tools_market.TRADINGVIEW
-        for error in result["errors"]
+
+
+@pytest.mark.asyncio
+async def test_overnight_common_reference_handles_a_negative_change(
+    fake_hours, monkeypatch
+):
+    """AVGO's matching prices keep their sign changes tied to Yahoo's baseline."""
+    from tapebasis import tv_access, yh_access
+
+    stamp = 1794560399
+    async def tv_overnight(tickers, **kwargs):
+        return {"BOATS:AVGO": {
+            "lp": 355.22, "lp_time": stamp, "chp": 0.31,
+            "current_session": "out_of_session",
+        }}
+
+    async def yahoo_overnight(symbol):
+        return {
+            "session": "overnight", "price": 355.22,
+            "change": -9.14573,
+            "change_percent": -2.51,
+            "reference_close": 355.22 + 9.14573,
+            "print_time": 1794560388,
+        }
+
+    monkeypatch.setattr(tv_access, "live_session_quotes", tv_overnight)
+    monkeypatch.setattr(yh_access, "overnight", yahoo_overnight)
+    data = (await tools_market.stock_extended_hours("AVGO"))["data"]
+    tv = data["overnight_readings"][tools_market.TRADINGVIEW]
+
+    assert tv["reported_change_percent"] == pytest.approx(0.31)
+    assert tv["change_percent"] == pytest.approx(
+        tv["change"] / tv["reference_close"] * 100
     )
-    assert tools_market.TRADINGVIEW not in result["sources"]
-    assert result["data_provider"] == "ALL"
-    assert result["data_provider"] != "PARTIAL"
+    assert tv["change_percent"] < -2.51
+    assert tv["change"] == pytest.approx(-9.14573)
+    assert tv["change_reference"] == "YAHOO.reference_close"
+
+
+@pytest.mark.asyncio
+async def test_overnight_never_reuses_yesterdays_reference(
+    fake_hours, monkeypatch
+):
+    """A different overnight occurrence cannot borrow Yahoo's close."""
+    from tapebasis import tv_access, yh_access
+
+    async def tv_overnight(tickers, **kwargs):
+        return {"BOATS:NVDA": {
+            "lp": 166.58, "lp_time": 1794560399, "chp": 2.87,
+            "current_session": "out_of_session",
+        }}
+
+    async def yahoo_overnight(symbol):
+        return {
+            "session": "overnight", "price": 166.52,
+            "reference_close": 166.19, "print_time": 1794473999,
+        }
+
+    monkeypatch.setattr(tv_access, "live_session_quotes", tv_overnight)
+    monkeypatch.setattr(yh_access, "overnight", yahoo_overnight)
+    tv = (await tools_market.stock_extended_hours("NVDA"))["data"][
+        "overnight_readings"
+    ][tools_market.TRADINGVIEW]
+
+    assert tv["reference_close"] is None
+    assert tv["change_percent"] is None
+    assert tv["reported_change_percent"] == pytest.approx(2.87)
+
+
+@pytest.mark.asyncio
+async def test_overnight_change_is_unknown_without_yahoo_reference(
+    fake_hours, monkeypatch
+):
+    """A TradingView-only BOATS price is usable without inventing a day change."""
+    from tapebasis import tv_access
+
+    async def tv_overnight(tickers, **kwargs):
+        return {"BOATS:NVDA": {
+            "lp": 166.58, "lp_time": 1794560399, "chp": 2.87,
+            "current_session": "out_of_session",
+        }}
+
+    monkeypatch.setattr(tv_access, "live_session_quotes", tv_overnight)
+    tv = (await tools_market.stock_extended_hours("NVDA"))["data"]["overnight"]
+
+    assert tv["price"] == pytest.approx(166.58)
+    assert tv["change_percent"] is None
+    assert tv["reference_close"] is None
+    assert tv["reported_change_percent"] == pytest.approx(2.87)
+
+
+@pytest.mark.asyncio
+async def test_overnight_does_not_compare_two_calendar_occurrences(
+    fake_hours, monkeypatch
+):
+    """Two prints named overnight can belong to different trading windows."""
+    from tapebasis import tv_access, yh_access
+
+    async def tv_overnight(tickers, **kwargs):
+        return {"BOATS:AAPL": {
+            "lp": 332.0, "lp_time": 1793754000,
+            "current_session": "out_of_session",
+        }}
+
+    async def yahoo_overnight(symbol):
+        return {"price": 330.0, "print_time": 1793840400}
+
+    monkeypatch.setattr(tv_access, "live_session_quotes", tv_overnight)
+    monkeypatch.setattr(yh_access, "overnight", yahoo_overnight)
+    result = await tools_market.stock_extended_hours("AAPL")
+    comparison = result["data"]["overnight_comparison"]
+    assert comparison["match"] is None
+    assert comparison["not_comparable"] is True
+    assert "different trading sessions" in comparison["pairs"][0]["not_comparable"]
+    assert result["fields"]["overnight.price"]["compared"] == []
+
+
+@pytest.mark.asyncio
+async def test_fresh_yahoo_overnight_wins_and_names_its_source(
+    fake_hours, monkeypatch
+):
+    """A Yahoo print can be newer than the BOATS reading on the same instrument."""
+    from tapebasis import tv_access, yh_access
+
+    async def tv_overnight(tickers, **kwargs):
+        return {"BOATS:AAPL": {
+            "lp": 332.0, "lp_time": 1793754000,
+            "current_session": "out_of_session",
+        }}
+
+    async def yahoo_overnight(symbol):
+        return {
+            "session": "overnight", "price": 332.1,
+            "print_time": 1793754060,
+        }
+
+    monkeypatch.setattr(tv_access, "live_session_quotes", tv_overnight)
+    monkeypatch.setattr(yh_access, "overnight", yahoo_overnight)
+    data = (await tools_market.stock_extended_hours("AAPL"))["data"]
+
+    assert data["overnight_source"] == tools_market.YAHOO
+    assert data["overnight"]["price"] == pytest.approx(332.1)
 
 
 @pytest.mark.asyncio
 async def test_overnight_failure_does_not_silently_become_no_print(
     fake_hours, monkeypatch
 ):
-    """A Yahoo overnight endpoint failure remains visible beside other sessions."""
+    """A reachable but failing session endpoint stays visible in the envelope."""
     from tapebasis import tv_access, yh_access
     from tapebasis.providers_state import ProviderError
+
+    async def tv_overnight(tickers, **kwargs):
+        raise ProviderError(
+            tools_market.TRADINGVIEW, "socket timed out", code="UPSTREAM_TIMEOUT"
+        )
 
     async def yahoo_overnight(symbol):
         raise ProviderError(tools_market.YAHOO, "not available")
 
-    async def forbidden_quote(symbol):
-        raise AssertionError("retired TradingView scanner quote was invoked")
-
-    async def forbidden_socket(tickers, **kwargs):
-        raise AssertionError("retired TradingView BOATS socket was invoked")
-
+    monkeypatch.setattr(tv_access, "live_session_quotes", tv_overnight)
     monkeypatch.setattr(yh_access, "overnight", yahoo_overnight)
-    monkeypatch.setattr(tv_access, "quote", forbidden_quote)
-    monkeypatch.setattr(tv_access, "live_session_quotes", forbidden_socket)
     result = await tools_market.stock_extended_hours("AAPL")
-    expected = [{
-        "provider": tools_market.YAHOO,
-        "code": "PROVIDER_ERROR",
-        "message": "not available",
-        "detail": {"capability": "overnight"},
-    }]
 
     assert result["data"]["overnight"] is None
     assert result["data"]["overnight_source"] is None
-    assert result["data"]["overnight_errors"] == expected
-    assert result["errors"] == expected
-    assert all(
-        error["provider"] != tools_market.TRADINGVIEW
-        for error in result["errors"]
-    )
-    assert result["data_provider"] == "ALL"
+    assert result["data"]["overnight_errors"] == [{
+        "provider": tools_market.TRADINGVIEW,
+        "code": "UPSTREAM_TIMEOUT",
+        "message": "socket timed out",
+        "detail": {"capability": "overnight"},
+        }, {
+            "provider": tools_market.YAHOO,
+            "code": "PROVIDER_ERROR",
+            "message": "not available",
+            "detail": {"capability": "overnight"},
+    }]
+    assert result["errors"][-2:] == result["data"]["overnight_errors"]
+    assert result["errors"][0]["code"] == "NO_DATA"
 
 
 @pytest.mark.asyncio
-async def test_historical_yahoo_overnight_is_quoted_but_not_live(
+async def test_historical_overnight_is_quoted_but_not_the_live_session(
     fake_hours, monkeypatch
 ):
-    """A dated overnight print stays available without being promoted to live."""
-    from tapebasis import yh_access
+    """At 04:31 ET BOATS's 03:59 print is retained, not promoted to live price."""
+    from tapebasis import tv_access
 
     stamp = 1794560399
     fake_hours["now"] = datetime(2026, 11, 13, 9, 31, tzinfo=timezone.utc)
-    fake_hours["yh"] = {
-        "pre_market": {"price": 335.87, "as_of_utc": "2026-11-13T09:30:00Z"},
-        "regular": {"price": 333.49, "as_of_utc": "2026-11-12T21:00:00Z"},
-    }
 
-    async def yahoo_overnight(symbol):
-        return {
-            "session": "overnight",
-            "price": 166.58,
-            "print_time": stamp,
-            "exchange": "Blue Ocean ATS",
-            "feed_mode": "Yahoo overnight quote header",
-        }
+    async def tv_overnight(tickers, **kwargs):
+        return {tickers[0]: {
+            "lp": 166.58, "lp_time": stamp,
+            "current_session": "out_of_session", "update_mode": "streaming",
+        }}
 
-    monkeypatch.setattr(yh_access, "overnight", yahoo_overnight)
+    monkeypatch.setattr(tv_access, "live_session_quotes", tv_overnight)
     data = (await tools_market.stock_extended_hours("NVDA"))["data"]
 
     assert data["overnight"]["price"] == pytest.approx(166.58)
     assert data["overnight"]["is_current"] is False
     assert data["overnight"]["session_window_start_utc"] == "2026-11-13T01:00:00Z"
     assert data["overnight_is_current"] is False
-    assert data["session"] == tools_market.PRE_MARKET
-    assert data["pre_market"]["price"] == pytest.approx(335.87)
+    assert data["session"] != tools_market.OVERNIGHT
+    assert data["pre_market"]["price"] == pytest.approx(332.47)
 
 
 @pytest.mark.asyncio
 async def test_overnight_does_not_claim_pre_market_print_is_live(
     fake_hours, monkeypatch
 ):
-    """A dated Yahoo overnight print inside its window sets the session label."""
-    from tapebasis import yh_access
+    """The session label follows a dated overnight print inside its window."""
+    from tapebasis import tv_access, yh_access
 
     stamp = 1793754000
+    fake_hours["tv"]["current_session"] = "pre_market"
     fake_hours["now"] = datetime.fromtimestamp(stamp + 120, timezone.utc)
-    fake_hours["yh"] = {
-        "pre_market": {"price": 332.47, "as_of_utc": "2026-11-04T01:01:00Z"},
-    }
+    async def tv_overnight(tickers, **kwargs):
+        return {"BOATS:AAPL": {
+            "lp": 332.0, "lp_time": stamp, "current_session": "out_of_session",
+        }}
 
-    async def yahoo_overnight(symbol):
-        return {
-            "session": "overnight",
-            "price": 332.0,
-            "print_time": stamp,
-            "exchange": "Blue Ocean ATS",
-        }
+    async def no_yahoo_overnight(symbol):
+        return None
 
-    monkeypatch.setattr(yh_access, "overnight", yahoo_overnight)
+    monkeypatch.setattr(tv_access, "live_session_quotes", tv_overnight)
+    monkeypatch.setattr(yh_access, "overnight", no_yahoo_overnight)
     data = (await tools_market.stock_extended_hours("AAPL"))["data"]
 
     assert data["session"] == tools_market.OVERNIGHT
     assert data["overnight"]["session"] == "overnight"
-    assert data["overnight_source"] == tools_market.YAHOO
-    assert tools_market.TRADINGVIEW not in data["overnight_readings"]
+    assert data["pre_market"]["price"] == pytest.approx(332.47)
 
 
 @pytest.mark.asyncio

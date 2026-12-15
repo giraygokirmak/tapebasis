@@ -11,6 +11,7 @@ from tapebasis.merge_helpers import (
     fv_quote_fields,
     option_overlap,
     _option_contract_key,
+    tv_indices_fields,
     yahoo_indices_fields,
     yahoo_options_fields,
 )
@@ -59,6 +60,18 @@ def test_yahoo_indices_map_to_canonical_names():
     assert set(mapped) == {"SPX", "COMP"}
     assert mapped["SPX"]["level"] == 7568.92
     assert mapped["SPX"]["source_ticker"] == "^GSPC"
+
+
+def test_tradingview_snapshot_maps_to_canonical_names():
+    """Keep TradingView's native snapshot mapping independently testable."""
+    mapped = tv_indices_fields({
+        "indices": [
+            {"symbol": "SP:SPX", "price": 7568.92, "change_pct": 0.36},
+            {"symbol": "NASDAQ:IXIC", "price": 25372.01, "change_pct": 0.83},
+        ]
+    })["indices"]
+    assert set(mapped) == {"SPX", "COMP"}
+    assert mapped["SPX"]["level"] == 7568.92
 
 
 def test_finviz_news_fields_use_real_key_names():

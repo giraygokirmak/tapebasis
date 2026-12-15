@@ -5,7 +5,7 @@ right now", so two identical questions that arrive in the same instant both miss
 it and both go to the network. Measured before :mod:`tapebasis.singleflight`
 existed, on the live upstreams:
 
-* 8 concurrent ``resolve("AAPL", "YAHOO")`` calls made 8 requests,
+* 8 concurrent ``resolve("AAPL", "TRADINGVIEW")`` calls made 8 requests,
 * 5 concurrent identical ``stock_quote`` calls made 5 Yahoo requests, serialised
   behind ``max_inflight=1``.
 
@@ -133,17 +133,17 @@ async def test_symbol_resolution_asks_the_upstream_once(monkeypatch):
         await asyncio.sleep(0.02)
         return symbols.Resolution(
             query=query,
-            provider="YAHOO",
-            symbol="AAPL",
+            provider="TRADINGVIEW",
+            symbol="NASDAQ:AAPL",
             method="search",
         )
 
-    monkeypatch.setattr(symbols, "resolve_yahoo", fake_search)
+    monkeypatch.setattr(symbols, "resolve_tradingview", fake_search)
 
     results = await asyncio.gather(
-        *(symbols.resolve("AAPL", "YAHOO") for _ in range(8))
+        *(symbols.resolve("AAPL", "TRADINGVIEW") for _ in range(8))
     )
-    assert {(r.provider, r.symbol) for r in results} == {("YAHOO", "AAPL")}
+    assert {r.symbol for r in results} == {"NASDAQ:AAPL"}
     assert len(calls) == 1
     symbols.clear_cache()
 

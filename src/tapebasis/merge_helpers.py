@@ -1,7 +1,7 @@
-"""Payload shapers: raw provider dicts to comparable/normalised field dicts.
+"""Payload shapers: raw provider dicts -> comparable/normalised field dicts.
 
-Each function is a pure mapper named for its provider. The reconciler uses them
-to extract values for comparison and to fill in fields one provider offers.
+Each ``tv_*`` / ``fv_*`` function is a pure mapper. The reconciler uses them to
+extract values for comparison and to fill in fields only one provider offers.
 Keeping them here (not in the tool modules) makes the mapping auditable and
 unit-testable without any network access.
 """
@@ -103,6 +103,29 @@ def fv_quote_fields(payload: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def tv_quote_fields(payload: dict[str, Any]) -> dict[str, Any]:
+    """Normalise a TradingView scanner row (one leg of a multi-source quote)."""
+    return {
+        "price": payload.get("close"),
+        "change_percent": payload.get("change"),
+        "volume": payload.get("volume"),
+        "market_cap": payload.get("market_cap_basic"),
+        "pe_ratio": payload.get("price_earnings_ttm"),
+        "eps_ttm": payload.get("earnings_per_share_basic_ttm"),
+        "dividend_yield": payload.get("dividends_yield_current"),
+        "sector": payload.get("sector"),
+        "industry": payload.get("industry"),
+        "beta": payload.get("beta_1_year"),
+        "rsi_14": payload.get("RSI"),
+        "atr_14": payload.get("ATR"),
+        "week_52_high": payload.get("price_52_week_high"),
+        "week_52_low": payload.get("price_52_week_low"),
+        "relative_volume": payload.get("relative_volume_10d_calc"),
+        "tradingview_symbol": payload.get("ticker"),
+        "description": payload.get("description"),
+    }
+
+
 def fv_quote_spec_values(payload: dict[str, Any]) -> dict[str, Any]:
     """The subset of Finviz quote fields that participate in comparison."""
     fields = fv_quote_fields(payload)
@@ -130,6 +153,20 @@ def fv_screener_row_fields(row: dict[str, Any]) -> dict[str, Any]:
         "sector": row.get("sector"),
         "industry": row.get("industry"),
         "country": row.get("country"),
+    }
+
+
+def tv_screener_row_fields(row: dict[str, Any]) -> dict[str, Any]:
+    """Normalise one TradingView screener row."""
+    return {
+        "symbol": row.get("symbol") or row.get("name"),
+        "company": row.get("description"),
+        "price": row.get("price") or row.get("close"),
+        "change_percent": row.get("change_percent") or row.get("change"),
+        "volume": row.get("volume"),
+        "market_cap": row.get("market_cap_basic"),
+        "pe_ratio": row.get("price_earnings_ttm"),
+        "ticker": row.get("ticker"),
     }
 
 
@@ -167,8 +204,8 @@ def fv_indices_fields(payload: dict[str, Any]) -> dict[str, Any]:
 #: :data:`tapebasis.symbols.INDEX_SNAPSHOT`.
 
 
-def yahoo_indices_fields(payload: dict[str, Any]) -> dict[str, Any]:
-    """Map Yahoo's market snapshot to ``{canonical: {...}}``."""
+def _indices_fields(payload: dict[str, Any]) -> dict[str, Any]:
+    """Map scanner and chart snapshot rows onto canonical instrument names."""
     out: dict[str, Any] = {}
     for row in payload.get("indices") or []:
         symbol = str(row.get("symbol") or "").upper()
@@ -182,6 +219,16 @@ def yahoo_indices_fields(payload: dict[str, Any]) -> dict[str, Any]:
             "price_timestamp": row.get("price_timestamp"),
         }
     return {"indices": out}
+
+
+def tv_indices_fields(payload: dict[str, Any]) -> dict[str, Any]:
+    """Map TradingView's scanner snapshot to ``{canonical: {...}}``."""
+    return _indices_fields(payload)
+
+
+def yahoo_indices_fields(payload: dict[str, Any]) -> dict[str, Any]:
+    """Map Yahoo's market snapshot to ``{canonical: {...}}``."""
+    return _indices_fields(payload)
 
 
 # ── News ─────────────────────────────────────────────────────────────────────

@@ -168,6 +168,17 @@ def resolve_bloomberg(symbol: str) -> Resolution:
         carry the instrument.
     """
     query = (symbol or "").strip().upper().replace(" ", "")
+    if query.rpartition(":")[2] in _SUFFIXES:
+        # A caller-supplied provider suffix is an explicit identity, not the
+        # mechanical fallback used to construct a bare US equity address.
+        return Resolution(
+            query=symbol,
+            provider=PROVIDER,
+            symbol=to_bloomberg(symbol),
+            venue=query.rpartition(":")[2],
+            method="explicit",
+            confidence=1.0,
+        )
     declined = _registry_declines(query)
     if declined is not None:
         return Resolution(
@@ -177,7 +188,6 @@ def resolve_bloomberg(symbol: str) -> Resolution:
             method="none",
             note=declined,
         )
-    explicit_suffix = query.rpartition(":")[2] in _SUFFIXES
     try:
         bloomberg_id = to_bloomberg(symbol)
     except NoDataError as exc:
@@ -193,11 +203,8 @@ def resolve_bloomberg(symbol: str) -> Resolution:
         provider=PROVIDER,
         symbol=bloomberg_id,
         venue=bloomberg_id.rpartition(":")[2],
-        # A caller-supplied class suffix is an explicit Bloomberg address,
-        # unlike an equity slug derived from a bare ticker. Registry entries
-        # still retain their historical alias method for callers using it.
-        method="explicit" if explicit_suffix else "mechanical",
-        confidence=1.0 if explicit_suffix else 0.8,
+        method="mechanical",
+        confidence=0.8,
     )
 
 
@@ -211,7 +218,7 @@ def to_bloomberg(symbol: str) -> str:
     mechanical rule, never a search:
 
     * a registry instrument wins (``SPX`` -> ``SPX:IND``, ``XAUUSD`` ->
-      ``XAUUSD:CUR``, ``CL1`` and ``CL1!`` -> ``CL1:COM``),
+      ``XAUUSD:CUR``, ``CL1!`` -> ``CL1:COM``),
     * a registry instrument Bloomberg does not carry is refused with its stated
       reason (``WTI`` is a spot series with no Bloomberg page; ``WTI:US`` is
       W&T Offshore Inc, a different company),

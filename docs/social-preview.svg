@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 640" width="1280" height="640" role="img" aria-labelledby="ogTitle ogDesc">
   <title id="ogTitle">Tapebasis, cross-checked market data for AI agents</title>
-  <desc id="ogDesc">Finviz, Yahoo Finance, StockAnalysis, Investing.com and Bloomberg served together, with overlapping figures cross-checked and labelled with the providers that answered. Authenticated Equibles and direct APIs retain separate identities.</desc>
+  <desc id="ogDesc">TradingView, Finviz, Yahoo Finance, StockAnalysis and Bloomberg served together, every overlapping figure cross-checked and labelled ALL, TRADINGVIEW, FINVIZ, YAHOO, SA, BLOOMBERG or NONE.</desc>
 
   <defs>
     <linearGradient id="ogBg" x1="0" y1="0" x2="1" y2="1">
@@ -74,7 +74,7 @@
         font-size="30" font-weight="500" fill="url(#ogAccent)" letter-spacing="0.2">multiple tapes, one basis</text>
 
   <text x="602" y="386" font-family="Inter, 'Helvetica Neue', Helvetica, Arial, sans-serif"
-        font-size="23" fill="#94a3b8">Finviz + Yahoo + StockAnalysis + Investing and</text>
+        font-size="23" fill="#94a3b8">TradingView + Finviz + Yahoo + StockAnalysis and</text>
   <text x="602" y="420" font-family="Inter, 'Helvetica Neue', Helvetica, Arial, sans-serif"
         font-size="23" fill="#94a3b8">Bloomberg, every overlapping figure cross-checked.</text>
 
@@ -84,7 +84,7 @@
     <text x="641" y="493" fill="#5eead4" text-anchor="middle">ALL</text>
 
     <rect x="690" y="466" width="158" height="42" rx="21" fill="#0d1b30" stroke="#38bdf8" stroke-opacity="0.45"/>
-    <text x="769" y="493" fill="#7dd3fc" text-anchor="middle">INVESTING</text>
+    <text x="769" y="493" fill="#7dd3fc" text-anchor="middle">TRADINGVIEW</text>
 
     <rect x="858" y="466" width="118" height="42" rx="21" fill="#2a1e0c" stroke="#fbbf24" stroke-opacity="0.45"/>
     <text x="917" y="493" fill="#fcd34d" text-anchor="middle">FINVIZ</text>
@@ -106,5 +106,5 @@
         font-size="19" fill="#64748b">every one of them a real leg</text>
 
   <text x="602" y="600" font-family="Inter, 'Helvetica Neue', Helvetica, Arial, sans-serif"
-        font-size="20" fill="#64748b">MCP server · MIT · optional direct API credentials</text>
+        font-size="20" fill="#64748b">MCP server · MIT · no API key required</text>
 </svg>

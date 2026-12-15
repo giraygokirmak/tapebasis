@@ -13,7 +13,7 @@ service, and the entrypoint must actually be the init.
 
 Static build-context assertions also keep environment files, credential names,
 source-control state, tests and local environments out of the image. The
-package-input assertion protects the provider modules that the runtime needs.
+package-data assertion protects the symbol lists that the runtime needs.
 """
 from __future__ import annotations
 
@@ -171,19 +171,18 @@ def test_environment_example_may_remain_in_build_context():
     assert _dockerignore_matches(PurePosixPath("production.env"))
 
 
-def test_distribution_has_no_tradingview_resources_or_dependencies():
-    """The build retains independent provider modules without TradingView resources."""
+def test_packaged_coinlists_remain_a_build_input():
+    """The explicit `src` COPY and package-data rule retain symbol lists."""
     assert "COPY src/ ./src/" in _instructions()
     pyproject = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
-    assert "tradingview-screener" not in pyproject.lower()
-    assert '"tradingview"' not in pyproject.lower()
-    assert "coinlist/*.txt" not in pyproject
-    assert not (ROOT / "src/tapebasis/providers/tradingview/coinlist").exists()
-    for module in (
-        "fv_access.py", "yh_access.py", "sa_access.py",
-        "investing_access.py", "bb_access.py", "eq_access.py",
-    ):
-        assert (ROOT / "src/tapebasis" / module).is_file(), module
+    assert 'tapebasis = ["providers/tradingview/coinlist/*.txt"]' in pyproject
+    coinlists = list(
+        (ROOT / "src/tapebasis/providers/tradingview/coinlist").glob("*.txt")
+    )
+    assert coinlists, "the distribution must include the coinlist data files"
+    for path in coinlists:
+        relative = PurePosixPath(path.relative_to(ROOT))
+        assert not _dockerignore_matches(relative)
 
 
 def _distribution_input_paths() -> list[PurePosixPath]:

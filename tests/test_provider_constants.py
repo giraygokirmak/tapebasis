@@ -30,37 +30,18 @@ def test_the_market_tools_ask_exactly_the_reconciliation_order():
     from tapebasis import tools_market
 
     assert tools_market.ALL_PROVIDERS == tuple(
-        provider for provider in PROVIDER_ORDER
-        if provider not in {"EQUIBLES", *health_disabled()}
+        provider for provider in PROVIDER_ORDER if provider != "EQUIBLES"
     )
-    assert tools_market.ALL_PROVIDERS == (
-        "FINVIZ", "YAHOO", "SA", "INVESTING", "BLOOMBERG",
-    )
-    assert "TRADINGVIEW" not in tools_market.ALL_PROVIDERS
-
-
-def health_disabled() -> dict[str, str]:
-    """Return the policy-disabled providers excluded from ordinary scope."""
-    from tapebasis.health import DISABLED_PROVIDERS
-
-    return DISABLED_PROVIDERS
 
 
 def test_the_health_monitor_probes_every_leg_it_can_reach():
-    """Probe active plain-HTTP legs only, with separate TLS and API-key checks."""
+    """Bloomberg is the one leg with no HTTP probe, and only for its TLS gate."""
     from tapebasis import health
 
     assert set(health.PROVIDERS) == set(PROVIDER_ORDER) - {
-        "BLOOMBERG", "INVESTING", *health_disabled()
+        "BLOOMBERG", "INVESTING"
     }
-    assert {"BLOOMBERG", "INVESTING", "EQUIBLES", *health_disabled()}.isdisjoint(
-        health.PROVIDERS
-    )
-    assert set(health.MONITORED_PROVIDERS) == {
-        "FINVIZ", "YAHOO", "SA", "INVESTING",
-    }
-    assert "TRADINGVIEW" not in health.MONITORED_PROVIDERS
-    assert {probe.provider for probe in health._probes()}.isdisjoint(health_disabled())
+    assert {"BLOOMBERG", "INVESTING", "EQUIBLES"}.isdisjoint(health.PROVIDERS)
     assert "INVESTING" in health.MONITORED_PROVIDERS
     assert "EQUIBLES" not in PROVIDER_ORDER
     from tapebasis.providers_state import DataProvider

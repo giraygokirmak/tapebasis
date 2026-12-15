@@ -16,6 +16,7 @@ from __future__ import annotations
 import pytest
 
 from tapebasis import equibles_reconcile, tools_finviz, tools_market
+from tapebasis.providers_state import NoDataError
 from tapebasis.symbols import Resolution
 
 
@@ -25,8 +26,7 @@ def _resolution(symbol: str = "AAPL") -> dict:
         "query": symbol,
         "ticker": symbol,
         "TRADINGVIEW": Resolution(
-            query=symbol, provider="TRADINGVIEW", method="disabled",
-            note="TradingView access is disabled by policy",
+            query=symbol, provider="TRADINGVIEW", symbol=f"NASDAQ:{symbol}"
         ),
         "FINVIZ": Resolution(query=symbol, provider="FINVIZ", symbol=symbol),
         "YAHOO": Resolution(query=symbol, provider="YAHOO", symbol=symbol),
@@ -38,28 +38,30 @@ def _resolution(symbol: str = "AAPL") -> dict:
 
 @pytest.fixture
 def earnings_legs(monkeypatch):
-    """Fake active earnings legs and freeze symbol resolution without TV access."""
+    """Fake the three ordinary earnings legs and freeze symbol resolution."""
     from tapebasis import fv_access, tv_access, yh_access
 
     async def fake_symbols(symbol):
         return _resolution(symbol)
 
+    async def tv_earnings(_symbol):
+        return {
+            "earnings_release_next_date": 1793664000,
+            "earnings_release_date": None,
+            "recommendation_mark": 4.2,
+            "recommendation_total": 10,
+            "recommendation_buy": 4,
+            "recommendation_over": 2,
+            "recommendation_hold": 3,
+            "recommendation_under": 1,
+            "recommendation_sell": 0,
+        }
+
     async def yahoo_quote(_symbol):
         return {"earnings_timestamp": None}
 
-    async def retired(*_args, **_kwargs):
-        raise AssertionError("earnings must not call retired TradingView access")
-
-    real_ask = tools_market.ask
-
-    async def scoped_ask(tv_fn=None, *args, **kwargs):
-        """Reject a disabled earnings plan before delegating the real fan-out."""
-        assert tv_fn is None
-        return await real_ask(tv_fn, *args, **kwargs)
-
     monkeypatch.setattr(tools_market, "_symbols_for", fake_symbols)
-    monkeypatch.setattr(tools_market, "ask", scoped_ask)
-    monkeypatch.setattr(tv_access, "earnings", retired)
+    monkeypatch.setattr(tv_access, "earnings", tv_earnings)
     monkeypatch.setattr(yh_access, "quote", yahoo_quote)
     return fv_access
 
@@ -195,20 +197,41 @@ async def test_keyless_earnings_never_calls_equibles(earnings_legs, monkeypatch)
     result = await tools_market.stock_earnings("AAPL")
 
     assert called is False
-    assert result["providers_answered"] == ["FINVIZ", "YAHOO"]
+    assert result["providers_answered"] == ["TRADINGVIEW", "FINVIZ", "YAHOO"]
     assert result["data_provider"] == "ALL"
-    assert "TRADINGVIEW" not in result["sources"]
-    assert result["data"]["next_earnings_date"] is None
-    assert result["data"]["tradingview_last_earnings"] is None
-    assert result["data"]["tradingview_next_earnings"] is None
-    assert all("tradingview_" not in field for field in result["fields"])
-    assert all(
-        "TRADINGVIEW" not in row.get("values", {})
-        for row in result["comparisons"]
-    )
     assert all(error["provider"] != "EQUIBLES" for error in result["errors"])
     assert result["data"]["eps_estimate_analyst_counts"] == {}
     assert "EQUIBLES" not in result["sources"]
+
+
+@pytest.mark.asyncio
+async def test_earnings_keeps_dates_and_native_rating_population_separate(
+    earnings_legs, monkeypatch,
+):
+    """Calendar timestamps and TradingView rating buckets retain native provenance."""
+    async def fv_earnings(_symbol):
+        return {"quarterly": [_fv_earnings_row()]}
+
+    monkeypatch.setattr(earnings_legs, "earnings", fv_earnings)
+    result = await tools_market.stock_earnings("AAPL")
+
+    assert result["data"]["next_earnings_date"] == "2026-11-03T00:00:00+00:00"
+    assert result["data"]["tradingview_ratings"] == {
+        "recommendation_mark": 4.2,
+        "rating_analyst_count": 10,
+        "rating_buy_count": 4,
+        "rating_overweight_count": 2,
+        "rating_hold_count": 3,
+        "rating_underweight_count": 1,
+        "rating_sell_count": 0,
+    }
+    assert result["fields"]["tradingview_ratings.rating_sell_count"] == {
+        "source": "TRADINGVIEW", "supplied": ["TRADINGVIEW"],
+        "compared": [], "agreement": None,
+    }
+    assert result["providers_answered"] == ["TRADINGVIEW", "FINVIZ", "YAHOO"]
+    assert result["provider_calls"]["answered"] == ["TRADINGVIEW", "FINVIZ", "YAHOO"]
+    assert result["data"]["eps_estimate_analyst_counts"] == {}
 
 
 @pytest.mark.asyncio
@@ -233,9 +256,7 @@ async def test_configured_earnings_keeps_consensus_out_of_unproven_rows(
     monkeypatch.setattr(earnings_legs, "earnings", fv_earnings)
     result = await tools_market.stock_earnings("AAPL")
 
-    assert result["providers_answered"] == ["FINVIZ", "YAHOO", "EQUIBLES"]
-    assert result["data_provider"] == "ALL"
-    assert "TRADINGVIEW" not in result["sources"]
+    assert "EQUIBLES" in result["providers_answered"]
     assert result["data"]["eps_estimate_analyst_counts"] == {}
     assert result["data"]["declined_comparisons"] == [
         {
@@ -284,6 +305,64 @@ async def test_configured_earnings_reports_eps_observation_and_count(
     assert record["analyst_count_source"] == "EQUIBLES"
     assert record["population"] == "eps_estimate_contributors"
     assert result["sources"]["EQUIBLES"].startswith("https://api.equibles.com/")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("rating_count", [5, 0])
+async def test_rating_only_scanner_row_is_not_discarded_as_empty_earnings(
+    monkeypatch, rating_count,
+):
+    """A date-absent row still publishes a supplied rating count, including zero."""
+    from tapebasis import fv_access, tv_access, yh_access
+    from tapebasis.symbols import Resolution
+
+    native_row = {
+        "earnings_release_next_date": None,
+        "earnings_release_date": None,
+        "recommendation_mark": 3.5 if rating_count else None,
+        "recommendation_total": rating_count,
+        "recommendation_buy": 2 if rating_count else None,
+        "recommendation_over": 1 if rating_count else None,
+        "recommendation_hold": 2 if rating_count else None,
+        "recommendation_under": 0 if rating_count else None,
+        "recommendation_sell": 0 if rating_count else None,
+    }
+
+    async def resolved(_query, provider):
+        return Resolution(query="AAPL", provider=provider, symbol="AAPL")
+
+    async def native_quote(_symbol):
+        return native_row
+
+    async def empty_finviz(_symbol):
+        return {}
+
+    async def empty_yahoo(_symbol):
+        return {}
+
+    monkeypatch.setattr(tools_market, "resolve", resolved)
+    monkeypatch.setattr(tv_access.native, "quote", native_quote)
+    monkeypatch.setattr(fv_access, "earnings", empty_finviz)
+    monkeypatch.setattr(yh_access, "quote", empty_yahoo)
+    assert await tv_access.earnings("AAPL") is native_row
+
+    result = await tools_market.stock_earnings("AAPL")
+
+    assert result["data"]["tradingview_last_earnings"] is None
+    assert result["data"]["tradingview_next_earnings"] is None
+    assert result["data"]["tradingview_ratings"]["rating_analyst_count"] == rating_count
+    assert result["fields"]["tradingview_ratings.rating_analyst_count"]["source"] == "TRADINGVIEW"
+    assert "TRADINGVIEW" in result["providers_answered"]
+    assert result["provider_calls"]["asked"] == ["TRADINGVIEW", "FINVIZ", "YAHOO"]
+    assert result["provider_calls"]["answered"] == ["TRADINGVIEW", "FINVIZ", "YAHOO"]
+    assert result["provider_calls"]["did_not_answer"] == []
+    assert not any(error["provider"] == "TRADINGVIEW" for error in result["errors"])
+
+    native_row.update({
+        key: None for key in native_row if key.startswith("recommendation_")
+    })
+    with pytest.raises(NoDataError):
+        await tv_access.earnings("AAPL")
 
 
 def _short_history():

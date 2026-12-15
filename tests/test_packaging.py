@@ -117,16 +117,21 @@ def test_sdist_includes_the_reviewed_changelog(distributions):
         assert any(member.name.endswith("/CHANGELOG.md") for member in source.getmembers())
 
 
-def test_artifacts_exclude_retired_tradingview_code_and_dependencies(distributions):
-    """Built distributions retain compatibility guards, never retired transports."""
-    forbidden_dependencies = {"tradingview-screener", "tradingview-ta", "websocket-client"}
+def test_artifacts_include_native_access_without_retired_screener(distributions):
+    """Native transports and symbol data ship without an implicit scanner package."""
     required_modules = {
         "tapebasis/providers/finviz/core/services/screener_service.py",
+        "tapebasis/providers/tradingview/native.py",
+        "tapebasis/providers/tradingview/quote_socket.py",
+        "tapebasis/providers/tradingview/core/services/scanner_http.py",
+        "tapebasis/providers/tradingview/coinlist/epa.txt",
         "tapebasis/services/backtest_service.py",
         "tapebasis/services/options_service.py",
         "tapebasis/tools_tradingview.py",
         "tapebasis/tv_access.py",
     }
+    forbidden_dependencies = {"tradingview-screener"}
+    required_dependencies = {"httpx", "tradingview-ta", "websocket-client"}
     for artifact in distributions:
         if artifact.suffix == ".whl":
             with ZipFile(artifact) as archive:
@@ -153,20 +158,17 @@ def test_artifacts_exclude_retired_tradingview_code_and_dependencies(distributio
             }
 
         assert required_modules <= module_names
-        # Documentation and this test may mention retired capabilities in an
-        # sdist. Only provider files can restore access or ship its lists.
-        retired_hits = [
-            name for name in module_names
-            if name.startswith("tapebasis/providers/tradingview/")
-        ]
-        assert retired_hits == []
-        assert not any("/coinlist/" in name for name in module_names)
+        assert not any(
+            "tradingview_screener" in name
+            for name in module_names if name.endswith((".py", ".so"))
+        )
         dependencies = {
             re.match(r"[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?", requirement).group()
             .lower().replace("_", "-")
             for requirement in metadata.get_all("Requires-Dist", [])
         }
         assert dependencies.isdisjoint(forbidden_dependencies)
+        assert required_dependencies <= dependencies
 
 
 def test_uvx_local_wheel_needs_no_publish_credentials(distributions, tmp_path):

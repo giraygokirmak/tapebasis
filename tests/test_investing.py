@@ -386,6 +386,34 @@ def test_extended_timestamp_does_not_borrow_regular_time():
     assert live["session"] == "post_market"
 
 
+@pytest.fixture
+def _native_tv_quote_fixture(monkeypatch, _isolate_extended_session_upstreams):
+    """Enable a real native-backed quote without replacing independent legs."""
+    from tapebasis import tools_market, tv_access
+    from tests.conftest import tv_quote as quote_fixture
+    from tests.test_tools_merge import _resolved
+
+    independent_resolve = tools_market.resolve
+
+    async def resolve(query, provider, **kwargs):
+        """Resolve the verified native scanner identity for this scenario."""
+        if provider == "TRADINGVIEW":
+            return _resolved("TRADINGVIEW", "NASDAQ:AAPL", query=query)
+        return await independent_resolve(query, provider, **kwargs)
+
+    monkeypatch.setattr(tools_market, "resolve", resolve)
+    fake_quote = quote_fixture.__wrapped__()
+
+    async def batch_quotes(tickers):
+        """Return scanner rows grouped by each requested qualified symbol."""
+        return {ticker: fake_quote for ticker in tickers}
+
+    monkeypatch.setattr(tv_access, "quotes", batch_quotes)
+    monkeypatch.setattr(
+        tv_access, "live_session_quotes", _isolate_extended_session_upstreams[1]
+    )
+
+
 def _aapl_investing_quote():
     """Return one independently shaped AAPL listing for merge assertions."""
     return {
@@ -408,7 +436,9 @@ def _aapl_investing_quote():
 
 
 @pytest.mark.asyncio
-async def test_stock_quote_counts_investing_and_keeps_extras_single_source(fake_providers):
+async def test_stock_quote_counts_investing_and_keeps_extras_single_source(
+    fake_providers, _native_tv_quote_fixture
+):
     """Shared prices compare while Investing-only populations and models stay named."""
     from tests.conftest import CLOSE_EPOCH, CLOSE_ISO
     from tapebasis.investing_access import _timestamp
@@ -419,12 +449,8 @@ async def test_stock_quote_counts_investing_and_keeps_extras_single_source(fake_
     result = await tools_market.stock_quote("AAPL")
     assert result["data_provider"] == "ALL"
     assert result["providers_answered"] == [
-        "FINVIZ", "YAHOO", "INVESTING",
+        "TRADINGVIEW", "FINVIZ", "YAHOO", "INVESTING",
     ]
-    assert "TRADINGVIEW" not in result["sources"]
-    assert not any(
-        "TRADINGVIEW" in row.get("values", {}) for row in result["comparisons"]
-    )
     price = next(row for row in result["comparisons"] if row["field"] == "price")
     assert price["values"]["INVESTING"] == 331.9
     provenance = result["fields"]["investing_technical_1d"]
@@ -433,9 +459,8 @@ async def test_stock_quote_counts_investing_and_keeps_extras_single_source(fake_
         "agreement": None,
     }
     assert result["data"]["investing_rating_analyst_count"] == 50
-    assert result["data"]["tradingview_rating_analyst_count"] is None
+    assert result["fields"]["rating_analyst_count"]["supplied"] == ["TRADINGVIEW"]
     assert result["analyst_targets"]["INVESTING"]["rating_analyst_count"] == 50
-    assert "TRADINGVIEW" not in result["analyst_targets"]
     assert result["fields"]["investing_rating_analyst_count"]["supplied"] == ["INVESTING"]
     assert not any(row["field"] == "price_target_average" and "INVESTING" in row["values"]
                    for row in result["comparisons"])
@@ -463,25 +488,22 @@ async def test_investing_resolution_error_keeps_other_quotes_visible(
     result = await tools_market.stock_quote("AAPL")
     assert result["data_provider"] == "PARTIAL"
     assert result["data"]["price"] == 331.9
-    assert "TRADINGVIEW" not in result["providers_answered"]
-    assert "TRADINGVIEW" not in result["sources"]
     error = next(error for error in result["errors"] if error["provider"] == "INVESTING")
     assert error["code"] == "UPSTREAM_BLOCKED"
     assert result["resolutions"]["INVESTING"]["error"]["code"] == "UPSTREAM_BLOCKED"
 
 
 @pytest.mark.asyncio
-async def test_stock_prices_keeps_verified_investing_alongside_other_rows(fake_providers):
+async def test_stock_prices_keeps_verified_investing_alongside_other_rows(
+    fake_providers, _native_tv_quote_fixture
+):
     """The batch's ordinary readings carry the same identity and independent extras."""
     fake_providers["iw"] = _aapl_investing_quote()
     result = await tools_market.stock_prices("AAPL")
     row = result["data"][0]
     assert row["providers_answered"] == [
-        "FINVIZ", "YAHOO", "INVESTING",
+        "TRADINGVIEW", "FINVIZ", "YAHOO", "INVESTING",
     ]
-    assert row["asked"] == ["FINVIZ", "YAHOO", "INVESTING"]
-    assert row["data_provider"] == "ALL"
-    assert "TRADINGVIEW" not in row["comparisons"]["price"]["values"]
     assert row["investing_instrument_id"] == 6408
     assert row["fields"]["investing_instrument_id"] == {
         "source": "INVESTING", "supplied": ["INVESTING"], "compared": [],

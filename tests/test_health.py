@@ -79,7 +79,7 @@ async def test_missing_key_is_reported_as_drift(tmp_path, monkeypatch):
         [
             Probe(
                 id="p",
-                provider=FINVIZ,
+                provider=TRADINGVIEW,
                 description="d",
                 url="https://example.test/api",
                 required_keys=("chart.result",),
@@ -183,7 +183,7 @@ def test_warnings_are_scoped_to_the_provider():
     monitor = HealthMonitor([])
     monitor.results = {
         "x": health.ProbeResult(
-            id="x", provider=health.YAHOO, description="", url="",
+            id="x", provider=TRADINGVIEW, description="", url="",
             status=STATUS_DRIFT, message="changed",
         ),
         "y": health.ProbeResult(
@@ -191,20 +191,19 @@ def test_warnings_are_scoped_to_the_provider():
         ),
     }
     assert monitor.warnings_for((FINVIZ,)) == []
-    assert len(monitor.warnings_for((health.YAHOO,))) == 1
+    assert len(monitor.warnings_for((TRADINGVIEW,))) == 1
     # ``ALL`` means "every provider this call touched", so it must surface both.
     assert len(monitor.warnings_for(("ALL",))) == 1
     assert len(monitor.warnings_for(("ALL", FINVIZ))) == 1
 
 
 def test_every_provider_has_its_own_probe():
-    """Each active provider is named independently, with no disabled-TV probe."""
+    """Yahoo used to be probed under TRADINGVIEW; that hid a whole outage."""
     providers = {probe.provider for probe in health._probes()}
     assert providers == {
-        FINVIZ, health.YAHOO, health.SA, health.EQUIBLES, INVESTING,
+        TRADINGVIEW, FINVIZ, health.YAHOO, health.SA, health.EQUIBLES,
+        INVESTING,
     }
-    assert TRADINGVIEW not in health.PROVIDERS
-    assert TRADINGVIEW not in health.MONITORED_PROVIDERS
     assert INVESTING not in health.PROVIDERS
     assert "BLOOMBERG" not in health.PROVIDERS
     assert INVESTING in health.MONITORED_PROVIDERS
@@ -219,21 +218,12 @@ def test_stockanalysis_probes_hit_stockanalysis_only():
     assert all("stockanalysis.com" in p.url for p in probes)
 
 
-def test_disabled_tradingview_has_no_probe_or_legacy_endpoint(monkeypatch):
-    """Health probes and summaries never configure a TradingView endpoint."""
-    import socket
-
-    def refuse_network(*_args, **_kwargs):
-        raise AssertionError("disabled provider health setup attempted network I/O")
-
-    monkeypatch.setattr(socket, "create_connection", refuse_network)
-    monkeypatch.setattr(socket.socket, "connect", refuse_network)
-    probes = health._probes()
-    assert all(probe.provider != TRADINGVIEW for probe in probes)
-    assert all("tradingview" not in probe.url.lower() for probe in probes)
-    monitor = HealthMonitor(probes)
-    assert "TRADINGVIEW" not in monitor.summary()["providers"]
-    assert health.DISABLED_PROVIDERS[TRADINGVIEW].endswith("those endpoints.")
+def test_tradingview_probes_hit_tradingview_not_yahoo():
+    probes = [p for p in health._probes() if p.provider == TRADINGVIEW]
+    assert probes
+    assert all("finance.yahoo.com" not in p.url for p in probes)
+    hosts = {p.url.split("/")[2] for p in probes}
+    assert hosts == {"scanner.tradingview.com", "symbol-search.tradingview.com"}
 
 
 def test_yahoo_probes_hit_yahoo_only():
@@ -246,14 +236,14 @@ def test_summary_includes_rate_limit_state():
     monitor = HealthMonitor([])
     monitor.results = {
         "x": health.ProbeResult(
-            id="x", provider=FINVIZ, description="", url="", status=STATUS_OK,
+            id="x", provider=TRADINGVIEW, description="", url="", status=STATUS_OK,
         ),
     }
     summary = monitor.summary()
     assert set(summary["providers"]) == {
-        FINVIZ, health.YAHOO, health.SA, health.EQUIBLES, INVESTING,
+        TRADINGVIEW, FINVIZ, health.YAHOO, health.SA, health.EQUIBLES,
+        INVESTING,
     }
-    assert summary["providers"]["FINVIZ"] == "OK"
     assert "rate_limits" in summary
     assert summary["providers"]["YAHOO"] == "UNKNOWN"
 

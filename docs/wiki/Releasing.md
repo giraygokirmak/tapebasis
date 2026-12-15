@@ -1,12 +1,16 @@
 # Releasing
 
-The declared `1.2.2` candidate contains the TradingView retirement and supported-version test fixes.
-The completed `v1.2.1` release below belongs to a different immutable source commit and retains its
-existing published bytes. The new candidate uses `v1.2.2`; no old tag or registry version is moved.
-Publication remains conditional on green tag validation, tested artifacts, protected environment
-approval and any required npm staging approval. Until those complete, `1.2.2` is not described as
-available in PyPI, npm, GHCR, the MCP Registry or a GitHub Release. Main-branch validation alone
-cannot publish the candidate or advance a GHCR alias.
+The immutable `v1.2.2` tag contains the TradingView retirement and supported-version test fixes
+recorded in its changelog section. Its source commit is
+`be93192685fba0dba27b6f8e8746bb9b8c30e850`. The completed `v1.2.1` release below belongs to a
+different immutable source commit and retains its existing published bytes. Neither tag nor any
+existing registry version or published artifact is moved.
+
+The native TradingView restoration in the current working tree is `Unreleased`. It does not replace
+the `1.2.2` source, tag or artifacts, and local validation builds are not published packages. It has
+no new release version yet. Any future publication requires a separately reviewed version, green
+tag validation, tested artifacts, protected environment approval and any required npm staging
+approval. Main-branch validation alone cannot publish a tag or advance a GHCR alias.
 
 The `v1.2.1` publication began on immutable tag commit
 `f1bf2ee0aa1154fcff4e23d44c2dd9e418d4ae69`. Protected tag run `44525524919` passed all supported

@@ -340,14 +340,7 @@ async def ask(
             return _skip(label)
         return await _run(label, fn)
 
-    # Disabled access is not an upstream failure. It does not enter the asked
-    # set, so it cannot turn otherwise successful independent legs into PARTIAL.
-    from .health import DISABLED_PROVIDERS
-
-    outcomes = await asyncio.gather(*(
-        _plan(label, None if label in DISABLED_PROVIDERS else fn)
-        for label, fn in plans
-    ))
+    outcomes = await asyncio.gather(*(_plan(label, fn) for label, fn in plans))
     return Pair(attempts={attempt.provider: attempt for attempt in outcomes})
 
 
@@ -355,7 +348,7 @@ def single(provider: str, value: Any = None, *, error: dict[str, Any] | None = N
     """Build a single-source pair (the other providers are NOT_ATTEMPTED)."""
     ok = error is None
     attempts: dict[str, Attempt] = {}
-    from .providers_state import CAPABILITY_PROVIDER_ORDER, error_code
+    from .providers_state import CAPABILITY_PROVIDER_ORDER
 
     for label in CAPABILITY_PROVIDER_ORDER:
         if label == provider:
@@ -712,8 +705,9 @@ class FieldSpec:
     #: price: a price points at an instant, so two prints minutes apart are two
     #: observations rather than one number reported twice.
     #:
-    #: The floor allows ordinary timing skew between live endpoints; a tighter
-    #: ceiling would throw away valid comparisons to look rigorous.
+    #: The floor is the natural skew of two *live* endpoints, not zero: measured
+    #: across TradingView and Yahoo it reaches ~600s on thin futures, so a
+    #: tighter ceiling would throw away valid comparisons to look rigorous.
     max_skew_seconds: float | None = None
     #: Compare the US/Eastern session *date* of the two prints, not just their
     #: distance. A fixed ceiling cannot see the hazard this exists for: two
@@ -836,16 +830,12 @@ def field_source(
     its positional argument, which is what every caller meant before the split:
     pass ``supplied=`` explicitly when the two differ.
 
-    The coverage label ``NONE`` denotes absent data, never a provider, and is
-    therefore excluded from ``supplied`` and ``compared`` even when supplied by
-    a legacy caller.
-
     A reader who wants the losing readings finds them in ``comparisons[].values``
     keyed by provider; a reader who wants the upstream finds it in
     ``sources[field_source()["source"]]``.
     """
-    supplied = () if source == "NONE" else supplied
-    compared = () if source == "NONE" else compared
+    supplied = () if source in {None, "NONE"} else supplied
+    compared = () if source in {None, "NONE"} else compared
     supplied_labels = [
         p for p in RECONCILIATION_PROVIDER_ORDER if p in set(supplied or compared)
     ]
@@ -1045,7 +1035,7 @@ def merge_many(
     # ``setdefault`` means the first writer wins, so this iterates ``order``
     # (chosen first) rather than its reverse: reversing it let the *stalest*
     # provider fill every uncontested field, which is how a fresh Finviz
-    # industry ended up replaced by a stale retired-provider one.
+    # industry ended up replaced by a stale TradingView one.
     for provider in order:
         shape = (shapes or {}).get(provider)
         if not shape:
@@ -1358,36 +1348,28 @@ def finalize(
     )
     body["notice"] = notice_for(merged)
     if "provider_calls" not in body:
-        # ``merged.answered`` is scoped to fields that produced values. The
-        # request audit instead follows every kept provider call, including a
-        # capability whose value did not populate a compared field.
+        from .providers_state import RECONCILIATION_PROVIDER_ORDER
+
         requested = sorted(
             provider for provider, attempt in pair.attempts.items()
             if (attempt.error or {}).get("code") != "NOT_ATTEMPTED"
         )
         not_attempted = sorted(
             provider for provider, attempt in pair.attempts.items()
-            if provider == TRADINGVIEW
-            and (attempt.error or {}).get("code") == "NOT_ATTEMPTED"
+            if (attempt.error or {}).get("code") == "NOT_ATTEMPTED"
         )
         raw_answered = sorted(pair.answered, key=provider_sort_key)
-        audit_answered = list(raw_answered)
-        if "news" in body:
-            # News narrows coverage to feeds that supplied valid stories. Its
-            # dedicated technical audit already records the HTTP-level result.
-            audit_answered = list(body["providers_answered"])
         body["provider_calls"] = {
             "asked": sorted(requested, key=provider_sort_key),
-            "answered": audit_answered,
+            "answered": raw_answered,
             "did_not_answer": [
-                provider for provider in requested
-                if provider not in raw_answered
+                provider for provider in requested if provider not in raw_answered
             ],
             "not_attempted": [
                 provider for provider in RECONCILIATION_PROVIDER_ORDER
                 if provider in not_attempted
             ],
-            "coverage": body["data_provider"],
+            "coverage": provider_from_answered(raw_answered, requested).value,
         }
     if merged_extra.pop("_empty_data_none", False):
         body["data"] = None

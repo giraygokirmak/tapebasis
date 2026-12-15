@@ -2,9 +2,9 @@
 
 Finviz is the sole provider for these capabilities: SEC filings, ownership
 tables, short interest, dilution risk, peers, the "why is it moving" explainer
-and rendered chart PNGs. The reconciler's ``single()`` helper records the
-unrequested providers as ``NOT_ATTEMPTED`` so the envelope reads ``FINVIZ``
-and the notice states plainly that the data is not cross-verified.
+and rendered chart PNGs. The reconciler's ``single()`` helper marks the
+TradingView side ``NOT_ATTEMPTED`` so the envelope reads ``FINVIZ`` and the
+notice states plainly that the data is not cross-verified.
 """
 from __future__ import annotations
 
@@ -78,7 +78,7 @@ async def stock_filings(
 ) -> dict[str, Any]:
     """SEC filing history for a ticker (Finviz-only, single-source).
 
-    This capability is supplied by Finviz alone, without cross-verification.
+    TradingView has no filing feed, so this capability cannot be cross-verified.
     The response is labelled ``FINVIZ`` and the notice says so.
 
     Args:
@@ -265,7 +265,8 @@ async def stock_chart(
 ) -> dict[str, Any]:
     """Rendered PNG candlestick chart for a ticker (Finviz-only).
 
-    Finviz renders and supplies the PNG directly; it is labelled single-source.
+    TradingView's provider computes charts as text analysis, not images, so a
+    PNG is Finviz-only and labelled as such.
 
     Args:
         symbol: Ticker.

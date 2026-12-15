@@ -1,9 +1,9 @@
 """Thin, typed access to the Yahoo Finance chart API.
 
 Yahoo is a first-class provider here, not a fallback hidden inside another one.
-It is the only provider here that will quote a spot gold pair with a single
-unambiguous ticker (``XAUUSD=X``), and its history endpoint is stable and
-documented by a decade of use.
+Its independently resolved chart observations and history are never presented as
+TradingView data. Yahoo has no spot-gold pair: ``GC=F`` is a COMEX future, not an
+alias for spot gold.
 
 Everything goes through :mod:`tapebasis.ratelimit`: Yahoo starts answering
 ``429`` after a short burst and then stays angry, so the limiter enforces one
@@ -44,7 +44,7 @@ _POOL = "yahoo"
 #: short: it exists to absorb the duplicate asks one agent turn makes (a quote,
 #: then a comparison of the same quote) and to make a repeated ``market_indices``
 #: free, not to serve a stale price. The other providers carry the same kind of
-#: cache (Finviz 30 s, StockAnalysis 20 s, Bloomberg 60 s);
+#: cache (TradingView 15 s, Finviz 30 s, StockAnalysis 20 s, Bloomberg 60 s);
 #: Yahoo was the only one without it.
 _CACHE_TTL = float(os.environ.get("TAPEBASIS_YAHOO_CACHE_TTL", "15"))
 _CHART = "https://query1.finance.yahoo.com/v8/finance/chart"

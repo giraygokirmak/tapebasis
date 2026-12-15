@@ -75,8 +75,8 @@ def test_envelope_notice_is_explicit_for_single_source():
     assert "single-source" in body["notice"].lower()
 
 
-def test_retired_enum_remains_a_compatibility_label():
-    """Retired enum compatibility never represents active provider coverage."""
+def test_tradingview_enum_represents_a_single_provider_answer():
+    """An active single-provider answer retains its exact native identity."""
     assert DataProvider.TRADINGVIEW.value == TRADINGVIEW
     assert provider_from_answered((TRADINGVIEW,)) is DataProvider.TRADINGVIEW
     body = envelope(None, provider=DataProvider.NONE)
@@ -638,29 +638,26 @@ def test_single_active_provider_marks_others_not_attempted():
 
 
 @pytest.mark.asyncio
-async def test_disabled_tradingview_is_outside_call_scope():
-    """Only the retired callback does not run or enter requested scope."""
+async def test_supplied_tradingview_callback_is_active_call_scope():
+    """A supplied TradingView callback runs and contributes its own answer."""
     calls = 0
 
-    async def retired_call():
-        """Fail rather than permit a disabled adapter invocation."""
+    async def native_call():
+        """Return a native observation and record its explicit invocation."""
         nonlocal calls
         calls += 1
-        raise AssertionError("disabled TradingView callback was invoked")
+        return {"price": 331.9}
 
-    pair = await ask(retired_call)
-    assert calls == 0
-    assert pair.asked == []
-    assert pair.answered == []
-    assert pair.provider is DataProvider.NONE
+    pair = await ask(native_call)
+    assert calls == 1
+    assert pair.asked == [TRADINGVIEW]
+    assert pair.answered == [TRADINGVIEW]
+    assert pair.provider is DataProvider.TRADINGVIEW
     assert pair.errors == []
     assert pair.tv.provider == TRADINGVIEW
-    assert not pair.tv.ok
-    assert pair.tv.error == {
-        "provider": TRADINGVIEW,
-        "code": "NOT_ATTEMPTED",
-        "message": "TRADINGVIEW has no endpoint for this request",
-    }
+    assert pair.tv.ok
+    assert pair.tv.error is None
+    assert pair.tv.payload == {"price": 331.9}
 
 
 @pytest.mark.asyncio
