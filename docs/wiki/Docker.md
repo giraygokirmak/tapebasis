@@ -56,6 +56,9 @@ For `1.2.3` this is the same verified `1.2.1` root digest
 GHCR's `1.2.1`, `1.2`, `1` and `latest` references on 2026-12-16; both `1.2.2` and `1.2.3` were
 absent.
 Other ordinary releases and MCP-only recovery do not receive these options.
+The completed `1.2.3` publication advanced `1.2`, `1` and `latest` from that reviewed predecessor;
+all four references now match its tested root digest
+`sha256:a15a69baf4e98bc71ee80db1441ec991f774a6c4d1f5d10f38bc3d7917cfc9a4`.
 The reviewed predecessors and current status are recorded in [Releasing](Releasing).
 Do not assume aliases move only in version order. Matching existing images are verified rather than
 copied again.

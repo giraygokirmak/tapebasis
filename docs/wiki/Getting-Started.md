@@ -24,14 +24,15 @@ npx tapebasis --help
 
 The launcher has no runtime dependencies of its own, forwards arguments and environment, and works over stdio. Set `TAPEBASIS_UVX` if uvx is not on the client's `PATH`. It prints an installation link when uv is missing. On Windows it invokes an executable directly, without a command shell.
 
-The `v1.2.1` Python and npm artifacts, MCP Registry metadata and reviewed GitHub Release are published,
-with source-bound read-back recorded after the protected continuation completed. GHCR serves the
-`1.2.1` image for `linux/amd64` and `linux/arm64`. The immutable `1.2.2` tag keeps its original
-source and bytes; its Python and npm packages were published, while its GHCR image, MCP Registry
-metadata and GitHub Release were not completed. The `v1.2.3` release contains the native TradingView
-restoration and is published only through the protected tag workflow and npm approval. See
-[Releasing](Releasing) for immutable release identity and the protected publication steps. A
-historical live Equibles check confirmed one company-profile
+The `v1.2.3` release contains the native TradingView restoration. Its PyPI and npm packages, MCP
+Registry metadata, GHCR image and reviewed GitHub Release are published, with source-bound read-back
+recorded after the protected continuation completed. GHCR serves `1.2.3`, `1.2`, `1` and `latest`
+for `linux/amd64` and `linux/arm64` at root digest
+`sha256:a15a69baf4e98bc71ee80db1441ec991f774a6c4d1f5d10f38bc3d7917cfc9a4`. The immutable `1.2.2`
+tag keeps its original source and bytes; its Python and npm packages were published, while its GHCR
+image, MCP Registry metadata and GitHub Release were not completed. See [Releasing](Releasing) for
+immutable release identity and the protected publication steps. A historical live Equibles check
+confirmed one company-profile
 request, while that account returned `PLAN_REQUIRED` for the options chain. This does not establish
 Plus or Pro coverage or publication rights. See [Releasing](Releasing) for publication run IDs and
 image digests.

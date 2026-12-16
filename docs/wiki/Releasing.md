@@ -1,20 +1,26 @@
 # Releasing
 
-The `v1.2.3` tag contains the native TradingView restoration recorded in its changelog section and is
-created from the release preparation commit. The immutable `v1.2.2` tag contains the TradingView
-retirement and supported-version test fixes recorded in its changelog section. Its source commit is
+The `v1.2.3` release is complete on immutable tag commit
+`30b8a7fb578f56eaae6657193fa443e26a1ed438`. Protected tag run `49755362535` validated all supported
+Python versions, built the tested artifacts, published the PyPI wheel and sdist and staged the npm
+tarball. After maintainer npm approval, continuation run `49758036924` verified the existing PyPI and
+npm content against the original artifacts and completed GHCR, the MCP Registry and the reviewed
+GitHub Release without moving the tag. Independent read-back confirmed PyPI `1.2.3`, npm `1.2.3`,
+active MCP Registry metadata `1.2.3`, the `v1.2.3` GitHub Release, and GHCR `1.2.3`, `1.2`, `1` and
+`latest` at root index digest
+`sha256:a15a69baf4e98bc71ee80db1441ec991f774a6c4d1f5d10f38bc3d7917cfc9a4`.
+
+The immutable `v1.2.2` tag contains the TradingView retirement and supported-version test fixes
+recorded in its changelog section. Its source commit is
 `be93192685fba0dba27b6f8e8746bb9b8c30e850`. The `1.2.2` PyPI and npm versions were published from
 that source, but its GHCR image, MCP Registry metadata and GitHub Release were never completed.
-Read-only checks on 2026-12-16 found GHCR `1.2.1`, `1.2`, `1` and `latest` at the verified `1.2.1`
-root digest `sha256:ecf86d6ec6ab0bfbcc84a1cfc7fcde2d41065312ba4474af252bf9326a5b71e9`, with both
-`1.2.2` and `1.2.3` absent. The reviewed `1.2.3` writer and continuation may advance only `1.2`, `1`
-and `latest` from that predecessor. The completed `v1.2.1` release below belongs to a different
-immutable source commit and retains its existing published bytes. Neither tag nor any existing
-registry version or published artifact is moved.
-
-The `1.2.3` publication requires green tag validation, tested artifacts, protected environment
-approval and any required npm staging approval. Main-branch validation alone cannot publish a tag or
-advance a GHCR alias.
+Before the `1.2.3` publication, read-only checks on 2026-12-16 found GHCR `1.2.1`, `1.2`, `1` and
+`latest` at the verified `1.2.1` root digest
+`sha256:ecf86d6ec6ab0bfbcc84a1cfc7fcde2d41065312ba4474af252bf9326a5b71e9`, with both `1.2.2` and
+`1.2.3` absent; the reviewed `1.2.3` writer and continuation then advanced only `1.2`, `1` and
+`latest` from that predecessor. The completed `v1.2.1` release below belongs to a different immutable
+source commit and retains its existing published bytes. Neither tag nor any existing registry version
+or published artifact is moved.
 
 The `v1.2.1` publication began on immutable tag commit
 `f1bf2ee0aa1154fcff4e23d44c2dd9e418d4ae69`. Protected tag run `44525524919` passed all supported
