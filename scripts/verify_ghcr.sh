@@ -17,7 +17,7 @@ if [ "$#" -eq 4 ] && [ "$MODE" = publish-missing ]; then
     if [ "$3" = --advance-major-latest-from ] && [ "$VERSION" = 1.1.1 ]; then
         ADVANCE_FROM="$4"
         ADVANCE_ALIASES="${VERSION%%.*}:latest"
-    elif [ "$3" = --advance-minor-major-latest-from ] && { [ "$VERSION" = 1.1.2 ] || [ "$VERSION" = 1.1.3 ] || [ "$VERSION" = 1.1.4 ] || [ "$VERSION" = 1.2.0 ] || [ "$VERSION" = 1.2.1 ] || [ "$VERSION" = 1.2.2 ]; }; then
+    elif [ "$3" = --advance-minor-major-latest-from ] && { [ "$VERSION" = 1.1.2 ] || [ "$VERSION" = 1.1.3 ] || [ "$VERSION" = 1.1.4 ] || [ "$VERSION" = 1.2.0 ] || [ "$VERSION" = 1.2.1 ] || [ "$VERSION" = 1.2.2 ] || [ "$VERSION" = 1.2.3 ]; }; then
         ADVANCE_FROM="$4"
         ADVANCE_ALIASES="${VERSION%.*}:${VERSION%%.*}:latest"
     else

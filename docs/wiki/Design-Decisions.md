@@ -1499,6 +1499,11 @@ The `1.2.2` normal writer and its package continuation can independently advance
 and `latest` from the verified `1.2.1` root digest
 `sha256:ecf86d6ec6ab0bfbcc84a1cfc7fcde2d41065312ba4474af252bf9326a5b71e9`. Read-only GHCR checks on
 2026-12-15 matched `1.2.1`, `1.2`, `1` and `latest` to that predecessor; `1.2.2` was absent.
+The `1.2.3` normal writer and its package continuation can independently advance only `1.2`, `1`
+and `latest` from the same verified `1.2.1` root digest
+`sha256:ecf86d6ec6ab0bfbcc84a1cfc7fcde2d41065312ba4474af252bf9326a5b71e9`. Read-only GHCR checks on
+2026-12-16 matched `1.2.1`, `1.2`, `1` and `latest` to that predecessor; both `1.2.2` and `1.2.3`
+were absent.
 Each option is accepted only for its hard-coded version; none is a future-release
 policy. Other normal writers, other continuations and MCP-only recovery omit these predecessor
 arguments. An exact-version conflict, unrelated conflict, wrong predecessor, wrong

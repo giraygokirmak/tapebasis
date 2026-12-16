@@ -1,16 +1,20 @@
 # Releasing
 
-The immutable `v1.2.2` tag contains the TradingView retirement and supported-version test fixes
-recorded in its changelog section. Its source commit is
-`be93192685fba0dba27b6f8e8746bb9b8c30e850`. The completed `v1.2.1` release below belongs to a
-different immutable source commit and retains its existing published bytes. Neither tag nor any
-existing registry version or published artifact is moved.
+The `v1.2.3` tag contains the native TradingView restoration recorded in its changelog section and is
+created from the release preparation commit. The immutable `v1.2.2` tag contains the TradingView
+retirement and supported-version test fixes recorded in its changelog section. Its source commit is
+`be93192685fba0dba27b6f8e8746bb9b8c30e850`. The `1.2.2` PyPI and npm versions were published from
+that source, but its GHCR image, MCP Registry metadata and GitHub Release were never completed.
+Read-only checks on 2026-12-16 found GHCR `1.2.1`, `1.2`, `1` and `latest` at the verified `1.2.1`
+root digest `sha256:ecf86d6ec6ab0bfbcc84a1cfc7fcde2d41065312ba4474af252bf9326a5b71e9`, with both
+`1.2.2` and `1.2.3` absent. The reviewed `1.2.3` writer and continuation may advance only `1.2`, `1`
+and `latest` from that predecessor. The completed `v1.2.1` release below belongs to a different
+immutable source commit and retains its existing published bytes. Neither tag nor any existing
+registry version or published artifact is moved.
 
-The native TradingView restoration in the current working tree is `Unreleased`. It does not replace
-the `1.2.2` source, tag or artifacts, and local validation builds are not published packages. It has
-no new release version yet. Any future publication requires a separately reviewed version, green
-tag validation, tested artifacts, protected environment approval and any required npm staging
-approval. Main-branch validation alone cannot publish a tag or advance a GHCR alias.
+The `1.2.3` publication requires green tag validation, tested artifacts, protected environment
+approval and any required npm staging approval. Main-branch validation alone cannot publish a tag or
+advance a GHCR alias.
 
 The `v1.2.1` publication began on immutable tag commit
 `f1bf2ee0aa1154fcff4e23d44c2dd9e418d4ae69`. Protected tag run `44525524919` passed all supported
@@ -197,7 +201,12 @@ publishable registry content absent. Do not move the tag or rebuild replacement 
    advance only `1.2`, `1` and `latest`, each after a second live match to the verified `1.2.1`
    root digest `sha256:ecf86d6ec6ab0bfbcc84a1cfc7fcde2d41065312ba4474af252bf9326a5b71e9`. Read-only
    GHCR inspection on 2026-12-15 found `1.2.1`, `1.2`, `1` and `latest` at that predecessor and
-   `1.2.2` absent. The options are valid only for their hard-coded versions.
+   `1.2.2` absent. Independently reviewed `1.2.3` normal publication and its package continuation
+   advance only `1.2`, `1` and `latest`, each after a second live match to the same verified `1.2.1`
+   root digest
+   `sha256:ecf86d6ec6ab0bfbcc84a1cfc7fcde2d41065312ba4474af252bf9326a5b71e9`. Read-only GHCR
+   inspection on 2026-12-16 found `1.2.1`, `1.2`, `1` and `latest` at that predecessor and found both
+   `1.2.2` and `1.2.3` absent. The options are valid only for their hard-coded versions.
    An exact-version conflict, unrelated conflict, wrong predecessor, wrong version, authorization
    failure or transport failure cannot advance the affected alias. A successfully imported exact tag
    or an earlier approved alias is not retried unnecessarily. Other ordinary tag publications, other
@@ -260,7 +269,7 @@ publication jobs use non-cancelling concurrency within their class, so two packa
   absence through its registry API and compares `Docker-Content-Digest` with the tested OCI archive.
   Unrelated error text, authorization failures and conflicting digests never authorize a write. The
   release-bound reviewed alias exceptions for `v1.1.1`, `1.1.2` through `1.1.4`, `1.2.0`, `1.2.1`
-  and `1.2.2` are stated above and do not apply automatically elsewhere.
+  `1.2.2` and `1.2.3` are stated above and do not apply automatically elsewhere.
 - Publication is sequential within the approval-gated publish job: PyPI, then npm, then GHCR. Each
   step must succeed before the next one starts. Only after those package versions resolve does the
   job publish `server.json` to the MCP Registry. A registry has no transaction that can retract an

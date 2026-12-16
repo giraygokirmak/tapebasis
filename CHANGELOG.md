@@ -5,6 +5,18 @@ Registry availability is recorded separately where a tag was published only part
 
 ## [Unreleased]
 
+## [1.2.3] - 2026-12-16
+
+### Changed
+
+- Raised package, launcher and MCP Registry versions to `1.2.3`. For this release only, GHCR `1.2`,
+  `1` and `latest` may advance after each alias independently matches the verified `1.2.1` root digest
+  `sha256:ecf86d6ec6ab0bfbcc84a1cfc7fcde2d41065312ba4474af252bf9326a5b71e9`. Read-only checks on
+  2026-12-16 matched `1.2.1`, `1.2`, `1` and `latest` to this predecessor and found both `1.2.2` and
+  `1.2.3` absent. `1.2.2` remains published on PyPI and npm without replacing its immutable tag or
+  bytes; its GHCR image, MCP Registry metadata and GitHub Release were never completed. Exact-version
+  replacement and later-release alias exceptions remain forbidden.
+
 ### Fixed
 
 - Restored native TradingView symbol search, scanner quotes and fundamental fields, analyst forecast
@@ -32,8 +44,8 @@ Registry availability is recorded separately where a tag was published only part
   `COINGECKO`.
 - Prevented native scanner identity loss by retaining every qualified `EXCHANGE:SYMBOL` as `ticker`
   after native row shaping. The changed native transport contract and its package isolation are
-  documented in the source wiki. These working-tree changes do not alter the immutable `1.2.1`
-  tag or any already published `1.2.2` artifact.
+  documented in the source wiki. Release `1.2.3` does not alter the immutable `1.2.1` or `1.2.2`
+  tags or any already published artifact.
 
 ## [1.2.2] - 2026-12-15
 

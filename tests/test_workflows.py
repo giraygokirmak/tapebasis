@@ -152,7 +152,7 @@ def test_package_continuation_is_distinct_and_source_bound():
     assert "--advance-major-latest-from \"$PREVIOUS_RELEASE_DIGEST\"" in " ".join(text.split())
     continuation = publish["steps"]
     special = [step for step in continuation if "reviewed predecessor" in step.get("name", "")]
-    assert len(special) == 7
+    assert len(special) == 8
     alias = next(step for step in special if "for 1 and latest" in step["name"])
     assert alias["if"] == "steps.npm_stage.outputs.npm_staged != 'true' && inputs.resume_tag == 'v1.1.1'"
     assert alias["run"].strip().endswith('--advance-major-latest-from "$PREVIOUS_RELEASE_DIGEST"')
@@ -181,8 +181,12 @@ def test_package_continuation_is_distinct_and_source_bound():
     assert fix["if"] == "steps.npm_stage.outputs.npm_staged != 'true' && inputs.resume_tag == 'v1.2.2'"
     assert fix["run"].strip().endswith('--advance-minor-major-latest-from "$PREVIOUS_RELEASE_DIGEST"')
     assert fix["env"]["PREVIOUS_RELEASE_DIGEST"] == "sha256:ecf86d6ec6ab0bfbcc84a1cfc7fcde2d41065312ba4474af252bf9326a5b71e9"
+    fix = next(step for step in special if "Complete 1.2.3 GHCR" in step["name"])
+    assert fix["if"] == "steps.npm_stage.outputs.npm_staged != 'true' && inputs.resume_tag == 'v1.2.3'"
+    assert fix["run"].strip().endswith('--advance-minor-major-latest-from "$PREVIOUS_RELEASE_DIGEST"')
+    assert fix["env"]["PREVIOUS_RELEASE_DIGEST"] == "sha256:ecf86d6ec6ab0bfbcc84a1cfc7fcde2d41065312ba4474af252bf9326a5b71e9"
     ordinary = next(step for step in continuation if "other GHCR releases" in step.get("name", ""))
-    assert ordinary["if"] == "steps.npm_stage.outputs.npm_staged != 'true' && inputs.resume_tag != 'v1.1.1' && inputs.resume_tag != 'v1.1.2' && inputs.resume_tag != 'v1.1.3' && inputs.resume_tag != 'v1.1.4' && inputs.resume_tag != 'v1.2.0' && inputs.resume_tag != 'v1.2.1' && inputs.resume_tag != 'v1.2.2'"
+    assert ordinary["if"] == "steps.npm_stage.outputs.npm_staged != 'true' && inputs.resume_tag != 'v1.1.1' && inputs.resume_tag != 'v1.1.2' && inputs.resume_tag != 'v1.1.3' && inputs.resume_tag != 'v1.1.4' && inputs.resume_tag != 'v1.2.0' && inputs.resume_tag != 'v1.2.1' && inputs.resume_tag != 'v1.2.2' && inputs.resume_tag != 'v1.2.3'"
     assert "--advance-major-latest-from" not in ordinary["run"]
     assert "--advance-minor-major-latest-from" not in ordinary["run"]
     ghcr_steps = [step for step in continuation if "GHCR" in step.get("name", "")]
@@ -195,6 +199,7 @@ def test_package_continuation_is_distinct_and_source_bound():
         ("v1.2.0", "1.2, 1 and latest"),
         ("v1.2.1", "1.2, 1 and latest"),
         ("v1.2.2", "1.2, 1 and latest"),
+        ("v1.2.3", "1.2, 1 and latest"),
         ("v1.3.0", "other GHCR"),
     ):
         enabled = [
@@ -222,6 +227,7 @@ def test_normal_tag_ghcr_steps_select_exactly_one_version_policy():
         "1.2.0": "sha256:c16423260ee6a777f2fa79e9b799da7e9552b136593d314e09243121b1397597",
         "1.2.1": "sha256:91e9f419c8abff54ab9f35285e6306731df1736b8db43959f0d45b0805647c39",
         "1.2.2": "sha256:ecf86d6ec6ab0bfbcc84a1cfc7fcde2d41065312ba4474af252bf9326a5b71e9",
+        "1.2.3": "sha256:ecf86d6ec6ab0bfbcc84a1cfc7fcde2d41065312ba4474af252bf9326a5b71e9",
     }
     for version, digest in predecessors.items():
         bounded = next(step for step in steps if f"Complete {version} GHCR" in step.get("name", ""))
@@ -242,7 +248,8 @@ def test_normal_tag_ghcr_steps_select_exactly_one_version_policy():
         "needs.build.outputs.version != '1.1.4' && "
         "needs.build.outputs.version != '1.2.0' && "
         "needs.build.outputs.version != '1.2.1' && "
-        "needs.build.outputs.version != '1.2.2'"
+        "needs.build.outputs.version != '1.2.2' && "
+        "needs.build.outputs.version != '1.2.3'"
     )
     assert "--advance" not in ordinary["run"]
     for version, selected in (
@@ -253,6 +260,7 @@ def test_normal_tag_ghcr_steps_select_exactly_one_version_policy():
         ("1.2.0", "Complete 1.2.0"),
         ("1.2.1", "Complete 1.2.1"),
         ("1.2.2", "Complete 1.2.2"),
+        ("1.2.3", "Complete 1.2.3"),
         ("1.3.0", "other GHCR"),
     ):
         enabled = [

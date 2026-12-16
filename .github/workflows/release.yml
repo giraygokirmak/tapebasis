@@ -419,8 +419,18 @@ jobs:
           bash ./scripts/verify_ghcr.sh "$VERSION" publish-missing
           --advance-minor-major-latest-from "$PREVIOUS_RELEASE_DIGEST"
 
+      - name: Complete 1.2.3 GHCR with a reviewed predecessor for 1.2, 1 and latest
+        if: steps.npm_stage.outputs.npm_staged != 'true' && needs.build.outputs.version == '1.2.3'
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ needs.build.outputs.version }}
+          PREVIOUS_RELEASE_DIGEST: sha256:ecf86d6ec6ab0bfbcc84a1cfc7fcde2d41065312ba4474af252bf9326a5b71e9
+        run: >-
+          bash ./scripts/verify_ghcr.sh "$VERSION" publish-missing
+          --advance-minor-major-latest-from "$PREVIOUS_RELEASE_DIGEST"
+
       - name: Complete other GHCR releases without replacing matching tags
-        if: steps.npm_stage.outputs.npm_staged != 'true' && needs.build.outputs.version != '1.1.2' && needs.build.outputs.version != '1.1.3' && needs.build.outputs.version != '1.1.4' && needs.build.outputs.version != '1.2.0' && needs.build.outputs.version != '1.2.1' && needs.build.outputs.version != '1.2.2'
+        if: steps.npm_stage.outputs.npm_staged != 'true' && needs.build.outputs.version != '1.1.2' && needs.build.outputs.version != '1.1.3' && needs.build.outputs.version != '1.1.4' && needs.build.outputs.version != '1.2.0' && needs.build.outputs.version != '1.2.1' && needs.build.outputs.version != '1.2.2' && needs.build.outputs.version != '1.2.3'
         env:
           GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           VERSION: ${{ needs.build.outputs.version }}
@@ -687,7 +697,7 @@ jobs:
           --advance-major-latest-from "$PREVIOUS_RELEASE_DIGEST"
 
       - name: Complete other GHCR releases from source OCI archives without replacing matches
-        if: steps.npm_stage.outputs.npm_staged != 'true' && inputs.resume_tag != 'v1.1.1' && inputs.resume_tag != 'v1.1.2' && inputs.resume_tag != 'v1.1.3' && inputs.resume_tag != 'v1.1.4' && inputs.resume_tag != 'v1.2.0' && inputs.resume_tag != 'v1.2.1' && inputs.resume_tag != 'v1.2.2'
+        if: steps.npm_stage.outputs.npm_staged != 'true' && inputs.resume_tag != 'v1.1.1' && inputs.resume_tag != 'v1.1.2' && inputs.resume_tag != 'v1.1.3' && inputs.resume_tag != 'v1.1.4' && inputs.resume_tag != 'v1.2.0' && inputs.resume_tag != 'v1.2.1' && inputs.resume_tag != 'v1.2.2' && inputs.resume_tag != 'v1.2.3'
         env:
           GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: bash ./scripts/verify_ghcr.sh "$VERSION" publish-missing
@@ -739,6 +749,15 @@ jobs:
 
       - name: Complete 1.2.2 GHCR with a reviewed predecessor for 1.2, 1 and latest
         if: steps.npm_stage.outputs.npm_staged != 'true' && inputs.resume_tag == 'v1.2.2'
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PREVIOUS_RELEASE_DIGEST: sha256:ecf86d6ec6ab0bfbcc84a1cfc7fcde2d41065312ba4474af252bf9326a5b71e9
+        run: >-
+          bash ./scripts/verify_ghcr.sh "$VERSION" publish-missing
+          --advance-minor-major-latest-from "$PREVIOUS_RELEASE_DIGEST"
+
+      - name: Complete 1.2.3 GHCR with a reviewed predecessor for 1.2, 1 and latest
+        if: steps.npm_stage.outputs.npm_staged != 'true' && inputs.resume_tag == 'v1.2.3'
         env:
           GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           PREVIOUS_RELEASE_DIGEST: sha256:ecf86d6ec6ab0bfbcc84a1cfc7fcde2d41065312ba4474af252bf9326a5b71e9

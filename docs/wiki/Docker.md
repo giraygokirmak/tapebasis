@@ -35,7 +35,7 @@ job. Each absent tag has at most one write, followed by bounded read-back checks
 again. The release-bound exceptions each require their own option and exact reviewed predecessor
 digest. For `v1.1.1`, `--advance-major-latest-from` permits only `1` and `latest`. For
 `1.1.2` through `1.1.4`, `--advance-minor-major-latest-from` permits only their own minor alias, `1`
-and `latest`. `1.2.0`, `1.2.1` and `1.2.2` separately permit only `1.2`, `1` and `latest`. The
+and `latest`. `1.2.0`, `1.2.1`, `1.2.2` and `1.2.3` separately permit only `1.2`, `1` and `latest`. The
 applicable mutable alias must independently match the reviewed predecessor immediately before its
 copy. A wrong version, unrelated conflict, exact-version conflict, authorization failure or other
 lookup error never authorizes that write. The protected normal tag publications and their explicit
@@ -51,6 +51,10 @@ read from GHCR's `1.2`, `1`, `1.2.0` and `latest` references on 2026-11-19; `1.2
 For `1.2.2` this is the verified `1.2.1` root digest
 `sha256:ecf86d6ec6ab0bfbcc84a1cfc7fcde2d41065312ba4474af252bf9326a5b71e9`, independently
 read from GHCR's `1.2.1`, `1.2`, `1` and `latest` references on 2026-12-15; `1.2.2` was absent.
+For `1.2.3` this is the same verified `1.2.1` root digest
+`sha256:ecf86d6ec6ab0bfbcc84a1cfc7fcde2d41065312ba4474af252bf9326a5b71e9`, independently read from
+GHCR's `1.2.1`, `1.2`, `1` and `latest` references on 2026-12-16; both `1.2.2` and `1.2.3` were
+absent.
 Other ordinary releases and MCP-only recovery do not receive these options.
 The reviewed predecessors and current status are recorded in [Releasing](Releasing).
 Do not assume aliases move only in version order. Matching existing images are verified rather than
